@@ -1,7 +1,7 @@
-# Órbita 0.1.0
+# Órbita
 
 ## Instalar
-Envie o arquivo Orbita-0.1.0.apk para o celular, tablet ou TV e toque nele.
+Envie o arquivo o arquivo .apk para o celular, tablet ou TV e toque nele.
 Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 
 ## Pastas ocultas
@@ -10,6 +10,10 @@ Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 - Ocultar: segure o dedo num arquivo, marque o que quiser e toque em Ocultar.
 - Tirar de lá: marque e toque em Mostrar.
 - Apagar o app sem marcar "manter os dados", ou limpar os dados dele, APAGA as pastas ocultas.
+
+## Nuvem
+- Nextcloud: endereço (https), usuário e senha de app. As pastas abrem dentro do Órbita. Não apaga nada no servidor.
+- Google Drive e OneDrive: pelo app oficial; "Pegar arquivos" copia para Downloads/Órbita. Para enviar, marque e toque em Enviar.
 
 ## WhatsApp
 - Pasta WhatsApp, menu ⋮, "Buscar no WhatsApp": mostra o WhatsApp do mesmo espaço onde o Órbita está.

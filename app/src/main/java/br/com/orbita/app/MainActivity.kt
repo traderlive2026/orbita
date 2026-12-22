@@ -207,6 +207,24 @@ class MainActivity : Activity() {
     private fun secretHome() = Screen("Pastas ocultas", true, kindOf = "secret")
     private fun vaultScreen(v: Vault, name: String) = Screen(name, true, v.dir, "vault") { list(v.dir) }
 
+    private fun picker(name: String, load: () -> List<File>) {
+        go(Screen(name, true, kindOf = "pick", load = load)); toast("Toque nos que quer ocultar")
+    }
+
+    private fun addToVault() {
+        val names = arrayOf("Fotos", "Vídeos", "Documentos", "Downloads")
+        AlertDialog.Builder(this).setTitle("Adicionar de onde?").setItems(names) { _, w ->
+            picker("Escolha: " + names[w]) {
+                when (w) {
+                    0 -> Data.all(this, Kind.IMAGE)
+                    1 -> Data.all(this, Kind.VIDEO)
+                    2 -> Data.all(this, Kind.DOC)
+                    else -> Data.downloads().listFiles()?.filter { it.isFile && !it.name.startsWith(".") }?.sortedByDescending { it.lastModified() } ?: emptyList()
+                }
+            }
+        }.show()
+    }
+
     // ---------- navegação ----------
     fun go(s: Screen) { screen.position = grid?.firstVisiblePosition ?: 0; grid = null; selected.clear(); stack.add(s); render() }
 
@@ -295,6 +313,7 @@ class MainActivity : Activity() {
             Tile("Documentos", " ", R.drawable.t_doc, category("Documentos", Kind.DOC)),
             Tile("Aplicativos", " ", R.drawable.t_app) { go(Screen("Aplicativos", kindOf = "apps")) },
             Tile("Novos arquivos", " ", R.drawable.t_new) { go(Screen("Novos arquivos") { Data.all(this, null, 200) }) },
+            Tile("Nuvem", "Drive, OneDrive…", R.drawable.t_cloud) { startActivity(Intent(this, Nuvem::class.java)) },
             Tile("Cometa", "Enviar e receber", R.drawable.t_cometa) { cometa() })
         val g = tiles(list, used); body.removeAllViews(); body.addView(g); g.requestFocus()
         val my = seq
@@ -337,7 +356,7 @@ class MainActivity : Activity() {
         if (l.isEmpty()) {
             val t = when {
                 s.kindOf == "vault" && s.title == "WhatsApp" -> "Vazio.\n\nToque em ⋮ e em \"Buscar no WhatsApp\", ou no WhatsApp escolha Compartilhar e depois Órbita."
-                s.kindOf == "vault" -> "Vazio.\n\nEm qualquer pasta, marque os arquivos (segure o dedo) e toque em \"Ocultar\"."
+                s.kindOf == "vault" -> "Vazio.\n\nToque em \"+ Adicionar\" para escolher o que ocultar."
                 !access() && !s.secret -> "Sem permissão para ver os arquivos.\nToque em ⋮ e em \"Permitir acesso\"."
                 else -> "Nada aqui."
             }
@@ -354,7 +373,7 @@ class MainActivity : Activity() {
             override fun getItemId(i: Int) = i.toLong()
             override fun getView(i: Int, old: View?, p: ViewGroup) = row(l[i], asGrid, old)
         }
-        g.setOnItemClickListener { _, _, i, _ -> if (selected.isNotEmpty()) toggle(l[i]) else open(l[i]) }
+        g.setOnItemClickListener { _, _, i, _ -> if (selected.isNotEmpty() || s.kindOf == "pick") toggle(l[i]) else open(l[i]) }
         g.setOnItemLongClickListener { _, _, i, _ -> toggle(l[i]); true }
         grid = g; body.addView(g); g.setSelection(s.position); g.requestFocus()
     }
@@ -425,15 +444,20 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF1B1B1B.toInt(), 24)
             setOnClickListener { run() }
         }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
-        if (selected.isNotEmpty()) {
+        if (selected.isNotEmpty() && s.kindOf == "pick") {
+            val pick = selected.toList()
+            add("Ocultar ${pick.size}") { hide(pick) }
+        } else if (selected.isNotEmpty()) {
             val pick = selected.toList()
             add("Copiar") { take(pick, false) }
             add("Mover") { take(pick, true) }
-            if (s.secret && s.title != "Escolha no WhatsApp") add("Mostrar") { restore(pick) }
+            if (s.secret && s.kindOf != "pick") add("Mostrar") { restore(pick) }
             else if (s.secret) add("Ocultar") { hide(pick) }
             else { add("Enviar") { send(pick) }; add("Ocultar") { hide(pick) } }
             add("Apagar") { delete(pick) }
             add("Mais") { more(pick) }
+        } else if (s.kindOf == "vault") {
+            add("+ Adicionar") { addToVault() }
         } else if (clip.isNotEmpty() && s.dir != null) {
             add(if (cutting) "Mover para cá" else "Colar aqui") { paste(s.dir) }
             add("Cancelar") { clip = emptyList(); bar(screen) }
@@ -447,7 +471,7 @@ class MainActivity : Activity() {
     }
 
     /** Roda uma operação fora da tela, mostrando o andamento, e avisa a galeria do que mudou. */
-    private fun work(what: String, done: String, job: (MutableList<File>, (Long) -> Unit) -> Unit) {
+    private fun work(what: String, done: String, after: () -> Unit = {}, job: (MutableList<File>, (Long) -> Unit) -> Unit) {
         if (busy) return toast("Espere terminar a operação anterior")
         busy = true
         val wait = AlertDialog.Builder(this).setTitle(what).setMessage("Aguarde…").setCancelable(false).show()
@@ -463,7 +487,7 @@ class MainActivity : Activity() {
                 busy = false; window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 runCatching { wait.dismiss() }
                 selected.clear(); render()
-                if (error == null) toast(done) else alert("Não terminou", error.message ?: "Falha")
+                if (error == null) { toast(done); after() } else alert("Não terminou", error.message ?: "Falha")
             }
         }
     }
@@ -491,7 +515,8 @@ class MainActivity : Activity() {
     private fun hide(l: List<File>) {
         val start = {
             val into = if (l.all { it.path.contains("com.whatsapp") }) whats else vault
-            work("Ocultando", "Guardado nas pastas ocultas") { changed, moved ->
+            val picking = screen.kindOf == "pick"
+            work("Ocultando", "Guardado nas pastas ocultas", { if (picking && screen.kindOf == "pick") onBackPressed() }) { changed, moved ->
                 for (f in l) { val old = leaves(f); try { into.hide(f, moved) } finally { changed += old } }
             }
         }
@@ -571,7 +596,7 @@ class MainActivity : Activity() {
             for ((k, t) in listOf("nome" to "Ordenar por nome", "data" to "Ordenar por data", "tamanho" to "Ordenar por tamanho"))
                 add(t) { prefs.edit().putString("ordem", k).apply(); render() }
         }
-        if (s.kindOf == "vault" && s.title == "WhatsApp") add("Buscar no WhatsApp") { go(Screen("Escolha no WhatsApp", true) { Data.whatsapp() }); toast("Segure o dedo para marcar e toque em Ocultar") }
+        if (s.kindOf == "vault" && s.title == "WhatsApp") add("Buscar no WhatsApp") { picker("Escolha no WhatsApp") { Data.whatsapp() } }
         if (s.secret) {
             add("Trocar senha") { newPassword { toast("Senha trocada") } }
             add(if (prefs.getBoolean("digital", true)) "Não usar digital" else "Usar digital") { prefs.edit().putBoolean("digital", !prefs.getBoolean("digital", true)).apply() }
