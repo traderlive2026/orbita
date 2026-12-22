@@ -22,7 +22,7 @@ Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 - OneDrive: pelo app oficial; "Pegar arquivos" copia para Downloads/Órbita. Para enviar, marque e toque em Enviar.
 
 ## WhatsApp
-- Pasta WhatsApp, menu ⋮, "Buscar no WhatsApp": mostra o WhatsApp do mesmo espaço onde o Órbita está.
+- Pasta Reservado, menu ⋮, "Buscar no WhatsApp": mostra o WhatsApp do mesmo espaço onde o Órbita está.
 - WhatsApp duplicado: tente ativar o Órbita em "Apps duplos" do HyperOS, ou compartilhe do WhatsApp para o Órbita.
   Nenhum dos dois caminhos foi testado num aparelho.
 

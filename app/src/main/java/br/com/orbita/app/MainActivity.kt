@@ -42,6 +42,9 @@ import android.widget.Toast
 import java.io.File
 import java.util.concurrent.Executors
 
+/** Nome da segunda pasta oculta. No disco ela continua em "whats", para nada se perder. */
+const val SECOND = "Reservado"
+
 class MainActivity : Activity() {
     /** Uma tela: nome, como carregar e se faz parte do cofre. */
     class Screen(val title: String, val secret: Boolean = false, val dir: File? = null, val kindOf: String = "files", val load: () -> List<File> = { emptyList() }) { var position = 0 }
@@ -209,18 +212,30 @@ class MainActivity : Activity() {
         go(Screen(name, true, kindOf = "pick", load = load)); toast("Toque nos que quer ocultar")
     }
 
-    private fun addToVault() {
-        val names = arrayOf("Fotos", "Vídeos", "Documentos", "Downloads")
-        AlertDialog.Builder(this).setTitle("Adicionar de onde?").setItems(names) { _, w ->
-            picker("Escolha: " + names[w]) {
-                when (w) {
-                    0 -> Data.all(this, Kind.IMAGE)
-                    1 -> Data.all(this, Kind.VIDEO)
-                    2 -> Data.all(this, Kind.DOC)
-                    else -> Data.downloads().listFiles()?.filter { it.isFile && !it.name.startsWith(".") }?.sortedByDescending { it.lastModified() } ?: emptyList()
+    /** Uma lista só, com tudo do aparelho: o cofre separa por tipo sozinho. */
+    private fun addToVault() = picker("Escolha os arquivos") { Data.all(this, null) }
+
+    /** O cofre abre já organizado por tipo; só aparece o que tem alguma coisa. */
+    private fun vaultTiles(s: Screen, my: Int) {
+        val dir = s.dir!!
+        body.removeAllViews()
+        small.execute {
+            val found = list(dir).groupBy { kind(it) }
+            main.post {
+                if (my != seq) return@post
+                if (found.isEmpty()) return@post show(emptyList())
+                files = emptyList(); grid = null
+                val groups = listOf(Triple(Kind.IMAGE, "Fotos", R.drawable.t_img), Triple(Kind.VIDEO, "Vídeos", R.drawable.t_vid),
+                    Triple(Kind.DOC, "Documentos", R.drawable.t_doc), Triple(Kind.AUDIO, "Áudios", R.drawable.t_aud),
+                    Triple(Kind.FOLDER, "Pastas", R.drawable.t_folder), Triple(Kind.APK, "Aplicativos", R.drawable.t_app), Triple(Kind.OTHER, "Outros", R.drawable.t_file))
+                val l = groups.filter { it.first in found }.map { (k, name, icon) ->
+                    Tile(name, "${found[k]!!.size} " + if (found[k]!!.size == 1) "item" else "itens", icon) {
+                        go(Screen(name, true, kindOf = "vaultType") { list(dir).filter { kind(it) == k } })
+                    }
                 }
+                val g = tiles(l); body.removeAllViews(); body.addView(g); g.requestFocus()
             }
-        }.show()
+        }
     }
 
     // ---------- navegação ----------
@@ -256,6 +271,7 @@ class MainActivity : Activity() {
         when (s.kindOf) {
             "home" -> home()
             "secret" -> secretTiles()
+            "vault" -> vaultTiles(s, my)
             "apps" -> apps(my)
             "analysis" -> analysis(my)
             else -> {
@@ -333,7 +349,7 @@ class MainActivity : Activity() {
     private fun secretTiles() {
         val l = listOf(
             Tile("Cofre", "${vault.dir.listFiles()?.size ?: 0} itens", R.drawable.t_lock) { go(vaultScreen(vault, "Cofre")) },
-            Tile("WhatsApp", "${whats.dir.listFiles()?.size ?: 0} guardados", R.drawable.t_folder) { go(vaultScreen(whats, "WhatsApp")) })
+            Tile(SECOND, "${whats.dir.listFiles()?.size ?: 0} itens", R.drawable.t_folder) { go(vaultScreen(whats, SECOND)) })
         body.removeAllViews(); val g = tiles(l); body.addView(g); g.requestFocus()
     }
 
@@ -353,7 +369,7 @@ class MainActivity : Activity() {
         val asGrid = l.isNotEmpty() && mediaCount * 2 > l.size
         if (l.isEmpty()) {
             val t = when {
-                s.kindOf == "vault" && s.title == "WhatsApp" -> "Vazio.\n\nToque em ⋮ e em \"Buscar no WhatsApp\", ou no WhatsApp escolha Compartilhar e depois Órbita."
+                s.kindOf == "vault" && s.title == SECOND -> "Vazio.\n\nToque em ⋮ e em \"Buscar no WhatsApp\", ou no WhatsApp escolha Compartilhar e depois Órbita."
                 s.kindOf == "vault" -> "Vazio.\n\nToque em \"+ Adicionar\" para escolher o que ocultar."
                 !access() && !s.secret -> "Sem permissão para ver os arquivos.\nToque em ⋮ e em \"Permitir acesso\"."
                 else -> "Nada aqui."
@@ -454,7 +470,7 @@ class MainActivity : Activity() {
             else { add("Enviar") { send(pick) }; add("Ocultar") { hide(pick) } }
             add("Apagar") { delete(pick) }
             add("Mais") { more(pick) }
-        } else if (s.kindOf == "vault") {
+        } else if (s.kindOf == "vault" || s.kindOf == "vaultType") {
             add("+ Adicionar") { addToVault() }
         } else if ((Area.files.isNotEmpty() || Area.drive.isNotEmpty()) && s.dir != null) {
             add(if (Area.cut) "Mover para cá" else "Colar aqui") { paste(s.dir) }
@@ -519,7 +535,8 @@ class MainActivity : Activity() {
 
     private fun hide(l: List<File>) {
         val start = {
-            val into = if (l.all { it.path.contains("com.whatsapp") }) whats else vault
+            // Vai para a pasta oculta em que a pessoa está; de fora delas, para o Cofre.
+            val into = if (stack.any { it.dir == whats.dir }) whats else vault
             val picking = screen.kindOf == "pick"
             work("Ocultando", "Guardado nas pastas ocultas", { if (picking && screen.kindOf == "pick") onBackPressed() }) { changed, moved ->
                 for (f in l) { val old = leaves(f); try { into.hide(f, moved) } finally { changed += old } }
@@ -601,7 +618,7 @@ class MainActivity : Activity() {
             for ((k, t) in listOf("nome" to "Ordenar por nome", "data" to "Ordenar por data", "tamanho" to "Ordenar por tamanho"))
                 add(t) { prefs.edit().putString("ordem", k).apply(); render() }
         }
-        if (s.kindOf == "vault" && s.title == "WhatsApp") add("Buscar no WhatsApp") { picker("Escolha no WhatsApp") { Data.whatsapp() } }
+        if (s.kindOf == "vault" && s.title == SECOND) add("Buscar no WhatsApp") { picker("Escolha no WhatsApp") { Data.whatsapp() } }
         if (s.secret) {
             add("Trocar senha") { newPassword { toast("Senha trocada") } }
             add(if (prefs.getBoolean("digital", true)) "Não usar digital" else "Usar digital") { prefs.edit().putBoolean("digital", !prefs.getBoolean("digital", true)).apply() }
