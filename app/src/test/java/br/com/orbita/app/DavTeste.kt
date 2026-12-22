@@ -39,4 +39,12 @@ class DavTeste {
         // Certificado de outro nome é recusado.
         assertThrows(Exception::class.java) { Dav("127.0.0.1:8443", "ana", "s3nha teste", tls).list() }
     }
+
+    @Test fun certificadoProprio() {
+        assumeTrue(File("/tmp/dav/k.p12").exists())
+        val print = Dav.certificate("127.0.0.1:8443")
+        Dav("127.0.0.1:8443", "ana", "s3nha teste", path = "/", pin = print).list()
+        assertThrows(Exception::class.java) { Dav("127.0.0.1:8443", "ana", "s3nha teste", path = "/", pin = "00:" + print.drop(3).replaceFirst(print[3], '0')).list() }
+        assertThrows(javax.net.ssl.SSLException::class.java) { Dav("127.0.0.1:8443", "ana", "s3nha teste", path = "/").list() }
+    }
 }

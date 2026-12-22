@@ -12,6 +12,8 @@ Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 - Apagar o app sem marcar "manter os dados", ou limpar os dados dele, APAGA as pastas ocultas.
 
 ## Nuvem
+- Várias contas de Google Drive (as do aparelho), Nextcloud e TrueNAS/WebDAV. Sair: menu ⋮.
+- TrueNAS: pelo app WebDAV, com HTTPS. Certificado próprio pede confirmação e fica fixado. SMB não é suportado.
 - No menu ⋮, "Exibir como": Lista, Ícones ou Miniaturas (Nextcloud e Google Drive).
 - Nextcloud: endereço (https), usuário e senha de app. As pastas abrem dentro do Órbita. Não apaga nada no servidor.
 - Google Drive: abre dentro do Órbita (copiar, mover, renomear, apagar para a lixeira). Precisa do cadastro

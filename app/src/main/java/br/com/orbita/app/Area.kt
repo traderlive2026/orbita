@@ -8,5 +8,6 @@ object Area {
     var drive: List<Gdrive.Item> = emptyList()
     var cut = false
     var session: Gdrive? = null
+    var account = ""          // de que conta do Drive vieram os itens copiados
     fun clear() { files = emptyList(); drive = emptyList() }
 }

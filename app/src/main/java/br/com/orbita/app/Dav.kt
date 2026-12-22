@@ -10,6 +10,11 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
 import java.net.URLDecoder
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
 import javax.net.SocketFactory
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -21,12 +26,16 @@ import org.w3c.dom.Element
  * por isso o pedido é escrito aqui, sempre por conexão segura com o nome do servidor conferido.
  */
 class Dav(server: String, private val user: String, private val password: String,
-          private val tls: SocketFactory = SSLSocketFactory.getDefault(), path: String = "/remote.php/webdav/") {
+          tls: SocketFactory = SSLSocketFactory.getDefault(), path: String = "/remote.php/webdav/",
+          private val pin: String = "") {
     class Item(val name: String, val path: String, val folder: Boolean, val size: Long)
 
     private val host: String
     private val port: Int
     val root: String
+
+    // Com o certificado fixado pela pessoa, só aquele certificado exato é aceito.
+    private val tls: SocketFactory = if (pin.isEmpty()) tls else trusting { mark(it) == pin }
 
     init {
         var s = server.trim().trimEnd('/')
@@ -44,6 +53,30 @@ class Dav(server: String, private val user: String, private val password: String
             if (c in 'a'.code..'z'.code || c in 'A'.code..'Z'.code || c in '0'.code..'9'.code || c == '-'.code || c == '.'.code || c == '_'.code || c == '~'.code) c.toChar().toString()
             else "%%%02X".format(c)
         }
+        /** A impressão digital (SHA-256) de um certificado. */
+        fun mark(c: X509Certificate): String = MessageDigest.getInstance("SHA-256").digest(c.encoded).joinToString(":") { "%02X".format(it.toInt() and 255) }
+
+        private fun trusting(ok: (X509Certificate) -> Boolean): SocketFactory {
+            val tm = object : X509TrustManager {
+                override fun checkClientTrusted(c: Array<out X509Certificate>, a: String) = throw CertificateException()
+                override fun checkServerTrusted(c: Array<out X509Certificate>, a: String) { if (c.isEmpty() || !ok(c[0])) throw CertificateException("O certificado do servidor mudou") }
+                override fun getAcceptedIssuers() = arrayOf<X509Certificate>()
+            }
+            return SSLContext.getInstance("TLS").apply { init(null, arrayOf<javax.net.ssl.TrustManager>(tm), null) }.socketFactory
+        }
+
+        /** Lê o certificado que o servidor apresenta, para a pessoa conferir. Nenhum dado de login é enviado. */
+        fun certificate(server: String): String {
+            val s = server.trim().let { if (it.startsWith("https://")) it else "https://$it" }
+            val u = URI(s)
+            var found = ""
+            val plain = Socket()
+            plain.connect(InetSocketAddress(u.host, if (u.port > 0) u.port else 443), 10_000)
+            plain.soTimeout = 20_000
+            (trusting { found = mark(it); true } as SSLSocketFactory).createSocket(plain, u.host, plain.port, true).use { (it as SSLSocket).startHandshake() }
+            return found
+        }
+
         private fun decode(s: String) = URLDecoder.decode(s.replace("+", "%2B"), "UTF-8")
         private fun base64(b: ByteArray): String {
             val a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -77,7 +110,7 @@ class Dav(server: String, private val user: String, private val password: String
         plain.soTimeout = 60_000
         val s = (tls as? SSLSocketFactory)?.createSocket(plain, host, port, true) ?: plain
         s.use {
-            if (s is SSLSocket) { s.sslParameters = s.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }; s.startHandshake() }
+            if (s is SSLSocket) { if (pin.isEmpty()) s.sslParameters = s.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }; s.startHandshake() }
             val out = s.getOutputStream().buffered(1 shl 16)
             val head = StringBuilder("$method $path HTTP/1.1\r\nHost: $host${if (port != 443) ":$port" else ""}\r\nAuthorization: Basic ${base64("$user:$password".toByteArray())}\r\n" +
                 "User-Agent: Orbita\r\nConnection: close\r\nContent-Length: $length\r\n")

@@ -35,6 +35,7 @@ class DriveActivity : Activity() {
     private var items: List<Gdrive.Item> = emptyList()
     private val selected = LinkedHashMap<String, Gdrive.Item>()
     private var drive: Gdrive? = null
+    private var account = ""
     private var busy = false
 
     override fun onCreate(b: Bundle?) {
@@ -67,7 +68,7 @@ class DriveActivity : Activity() {
             addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         })
         bar()
-        val name = getPreferences(MODE_PRIVATE).getString("conta", null)
+        val name = intent.getStringExtra("conta")
         if (name != null) signIn(Account(name, "com.google")) else chooseAccount()
     }
 
@@ -102,7 +103,8 @@ class DriveActivity : Activity() {
         val d = Gdrive(GoogleWeb(token))
         var l: List<Gdrive.Item> = emptyList()
         work("Entrando no Drive", "", {
-            drive = d; Area.session = d; getPreferences(MODE_PRIVATE).edit().putString("conta", a.name).apply()
+            drive = d; account = a.name
+            Contas.add(getSharedPreferences("nuvem", MODE_PRIVATE), Conta("drive", "", a.name))
             trail.subList(1, trail.size).clear(); items = l; show()
         }) { _ -> l = d.list() }
     }
@@ -167,7 +169,7 @@ class DriveActivity : Activity() {
     }
 
     private fun take(l: List<Gdrive.Item>, cut: Boolean) {
-        Area.clear(); Area.drive = l; Area.cut = cut; selected.clear(); show()
+        Area.clear(); Area.drive = l; Area.cut = cut; Area.session = drive; Area.account = account; selected.clear(); show()
         toast("Abra o destino, no Drive ou no aparelho, e toque em \"" + (if (cut) "Mover para cá" else "Colar aqui") + "\"")
     }
 
@@ -175,9 +177,20 @@ class DriveActivity : Activity() {
         val d = drive ?: return
         val to = here.id
         val from = Area.drive; val local = Area.files; val cut = Area.cut
+        val source = Area.session; val other = from.isNotEmpty() && Area.account != account
+        val temp = File(cacheDir, "entre-contas")
         Area.clear()
         work(if (cut) "Movendo" else "Copiando", "Pronto", { load() }) { progress ->
-            for (i in from) if (cut) d.move(i, to) else d.copy(i, to)
+            for (i in from) {
+                if (!other) { if (cut) d.move(i, to) else d.copy(i, to); continue }
+                // De uma conta para outra: passa pelo aparelho, numa pasta temporária.
+                val s = source ?: throw IOException("Copie de novo")
+                temp.deleteRecursively(); temp.mkdirs()
+                try {
+                    d.upload(s.download(i, temp), to, progress)
+                    if (cut && !s.hasGoogle(i)) s.trash(i)
+                } finally { temp.deleteRecursively() }
+            }
             for (f in local) {
                 val old = if (f.isDirectory) f.walkTopDown().filter { it.isFile }.toList() else listOf(f)
                 d.upload(f, to, progress)

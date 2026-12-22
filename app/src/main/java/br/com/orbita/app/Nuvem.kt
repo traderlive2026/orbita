@@ -86,22 +86,45 @@ class Nuvem : Activity() {
 
     override fun onDestroy() { super.onDestroy(); vista.close() }
 
+    private var accounts: List<Conta> = emptyList()
+    private var current: Conta? = null
+
     private fun home() {
-        path = null; trail.clear(); title.text = "Nuvem"
-        vista.plain(listOf("Nextcloud", "Google Drive", "OneDrive (Microsoft)").map { Vista.Entry(it, it, "", R.drawable.t_cloud) })
+        path = null; trail.clear(); dav = null; current = null; title.text = "Nuvem"
+        accounts = Contas.list(prefs)
+        val rows = accounts.map { Vista.Entry(it.nome, it.nome, "", R.drawable.t_cloud) } +
+            listOf("+ Google Drive", "+ Nextcloud", "+ TrueNAS / WebDAV", "OneDrive (Microsoft)").map { Vista.Entry(it, it, "", R.drawable.t_cloud) }
+        vista.plain(rows)
         list.requestFocus()
     }
+
+    override fun onResume() { super.onResume(); if (path == null) home() }
 
     private fun tap(i: Int) {
         val p = path
         if (p == null) {
-            when (i) { 0 -> nextcloud(); 1 -> startActivity(Intent(this, DriveActivity::class.java)); else -> other("OneDrive", "com.microsoft.skydrive") }
+            val c = accounts.getOrNull(i)
+            if (c != null) return enter(c)
+            when (i - accounts.size) {
+                0 -> startActivity(Intent(this, DriveActivity::class.java))
+                1 -> login("nextcloud")
+                2 -> login("webdav")
+                else -> other("OneDrive", "com.microsoft.skydrive")
+            }
             return
         }
         val it = items.getOrNull(i) ?: return
         if (it.folder) { trail.add(p); load(it.path) }
         else confirm("Baixar ${it.name}?", "${Core.size(it.size)}\nVai para Downloads/Órbita.", "Baixar") { download(it) }
     }
+
+    private fun enter(c: Conta) {
+        if (c.tipo == "drive") return startActivity(Intent(this, DriveActivity::class.java).putExtra("conta", c.usuario))
+        val pass = Cofrinho.open(c.senha) ?: return login(c.tipo, c)
+        connect(c, pass, false)
+    }
+
+    private fun forget(c: Conta) = confirm("Sair desta conta?", "${c.nome}\n\nSó tira do Órbita. Os arquivos continuam no servidor.", "Sair") { Contas.remove(prefs, c); home() }
 
     // ---------- Google Drive e OneDrive: pelo app oficial e pela tela do Android ----------
     private fun other(name: String, app: String) {
@@ -172,37 +195,49 @@ class Nuvem : Activity() {
         }
     }
 
-    // ---------- Nextcloud: pastas dentro do Órbita ----------
-    private fun nextcloud() {
-        val server = prefs.getString("servidor", null)
-        val pass = prefs.getString("senha", null)?.let { Cofrinho.open(it) }
-        if (server == null || pass == null) return login()
-        connect(server, prefs.getString("usuario", "")!!, pass, false)
-    }
-
+    // ---------- Nextcloud e WebDAV: pastas dentro do Órbita ----------
     private fun field(hint: String, type: Int, value: String = "") = EditText(this).apply { this.hint = hint; setSingleLine(); inputType = type; setText(value) }
 
-    private fun login() {
-        val s = field("Endereço (ex.: nuvem.exemplo.com)", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI, prefs.getString("servidor", "")!!)
-        val u = field("Usuário", InputType.TYPE_CLASS_TEXT, prefs.getString("usuario", "")!!)
-        val p = field("Senha de app", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+    private fun login(tipo: String, old: Conta? = null) {
+        val next = tipo == "nextcloud"
+        val s = field(if (next) "Endereço (ex.: nuvem.exemplo.com)" else "Endereço (ex.: 192.168.0.10:30001)", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI, old?.servidor ?: "")
+        val u = field("Usuário", InputType.TYPE_CLASS_TEXT, old?.usuario ?: "")
+        val p = field(if (next) "Senha de app" else "Senha", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(s); addView(u); addView(p)
-            addView(label("Crie a senha de app no site do Nextcloud: Configurações, Segurança.", 13f, SOFT))
+            addView(label(if (next) "Crie a senha de app no site do Nextcloud: Configurações, Segurança." else "No TrueNAS, instale o app WebDAV com HTTPS e login básico, e use o endereço e a porta dele.", 13f, SOFT))
         }
-        AlertDialog.Builder(this).setTitle("Entrar no Nextcloud").setView(box)
-            .setPositiveButton("Entrar") { _, _ -> connect(s.text.toString(), u.text.toString().trim(), p.text.toString(), true) }
+        AlertDialog.Builder(this).setTitle(if (next) "Entrar no Nextcloud" else "Entrar no TrueNAS / WebDAV").setView(box)
+            .setPositiveButton("Entrar") { _, _ -> connect(Conta(tipo, s.text.toString().trim(), u.text.toString().trim(), pin = old?.pin ?: ""), p.text.toString(), true) }
             .setNegativeButton("Cancelar", null).show()
     }
 
-    private fun connect(server: String, user: String, pass: String, keep: Boolean) {
-        var d: Dav? = null; var l: List<Dav.Item> = emptyList()
+    private fun connect(c: Conta, pass: String, keep: Boolean) {
+        var d: Dav? = null; var l: List<Dav.Item> = emptyList(); var unknown: String? = null
         work("Conectando", "", {
-            dav = d; items = l; path = d!!.root; trail.clear()
-            if (keep) prefs.edit().putString("servidor", server.trim()).putString("usuario", user).putString("senha", Cofrinho.close(pass)).apply()
-            show()
-        }) { val c = Dav(server, user, pass); l = c.list(); d = c }
+            val print = unknown
+            if (print != null) trust(c, pass, keep, print)
+            else {
+                dav = d; current = c; items = l; path = d!!.root; trail.clear()
+                if (keep) Contas.add(prefs, Conta(c.tipo, c.servidor, c.usuario, Cofrinho.close(pass), c.pin))
+                show()
+            }
+        }) {
+            try {
+                val x = if (c.tipo == "nextcloud") Dav(c.servidor, c.usuario, pass, pin = c.pin) else Dav(c.servidor, c.usuario, pass, path = "/", pin = c.pin)
+                l = x.list(); d = x
+            } catch (e: javax.net.ssl.SSLException) {
+                // Servidor de casa costuma ter certificado próprio: a pessoa confere e decide.
+                if (c.pin.isNotEmpty()) throw IOException("O certificado do servidor mudou. Se foi você que trocou, saia da conta e entre de novo.")
+                unknown = Dav.certificate(c.servidor)
+            }
+        }
     }
+
+    private fun trust(c: Conta, pass: String, keep: Boolean, print: String) =
+        confirm("Certificado não reconhecido", "Isso é comum em servidor de casa, como o TrueNAS. Só continue se o servidor for seu e você estiver numa rede de confiança.\n\nImpressão digital (SHA-256):\n$print", "Confiar") {
+            connect(Conta(c.tipo, c.servidor, c.usuario, pin = print), pass, keep)
+        }
 
     private fun load(to: String) {
         val d = dav ?: return
@@ -212,10 +247,10 @@ class Nuvem : Activity() {
 
     private fun show() {
         val p = path!!
-        title.text = if (p == dav!!.root) "Nextcloud" else Uri.decode(p.trimEnd('/').substringAfterLast('/'))
+        title.text = if (p == dav!!.root) (if (current?.tipo == "nextcloud") "Nextcloud" else "TrueNAS / WebDAV") else Uri.decode(p.trimEnd('/').substringAfterLast('/'))
         val d = dav!!
         vista.show(items.map { i ->
-            val picture = !i.folder && kind(File(i.name)).let { k -> k == Kind.IMAGE || k == Kind.VIDEO }
+            val picture = current?.tipo == "nextcloud" && !i.folder && kind(File(i.name)).let { k -> k == Kind.IMAGE || k == Kind.VIDEO }
             Vista.Entry(d.root + "|" + i.path + "|" + i.size, i.name, if (i.folder) "Pasta" else Core.size(i.size), iconFor(i.name, i.folder), if (picture) { { d.preview(i.path) } } else null)
         })
         list.requestFocus()
@@ -229,7 +264,7 @@ class Nuvem : Activity() {
     }
 
     private fun upload(uris: List<Uri>) {
-        val d = dav ?: return toast("Abra o Nextcloud de novo")
+        val d = dav ?: return toast("Abra a conta de novo")
         val to = path ?: return
         work("Enviando", "Enviado", { load(to) }) {
             val taken = items.map { it.name }.toMutableSet()
@@ -263,8 +298,10 @@ class Nuvem : Activity() {
             add("Atualizar") { load(here) }
             vista.menu(m) { show() }
         }
-        if (prefs.contains("senha")) add("Sair do Nextcloud") { prefs.edit().clear().apply(); dav = null; home() }
-        if (m.size() == 0) add("Entrar no Nextcloud") { login() }
+        val c = current
+        if (here != null && c != null) add("Sair desta conta") { forget(c) }
+        if (here == null) for (x in accounts) add("Sair: ${x.nome}") { forget(x) }
+        if (m.size() == 0) add("Nenhuma conta ainda") {}
         p.show()
     }
 
