@@ -3,6 +3,7 @@ package br.com.orbita.app
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -129,6 +130,8 @@ class Dav(server: String, private val user: String, private val password: String
             } while (code == 100)
             if (code == 401) throw IOException("Usuário ou senha de app incorretos")
             if (code == 404) throw IOException("Não encontrado no servidor. Confira o endereço.")
+            if (code == 412) throw IOException("Já existe um item com esse nome no destino")
+            if (code == 207 && method != "PROPFIND") throw IOException("O servidor não concluiu tudo. Atualize a pasta e confira.")
             if (code !in 200..299) throw IOException("O servidor respondeu $code")
             val size = h["content-length"]?.toLongOrNull()
             when {
@@ -191,4 +194,67 @@ class Dav(server: String, private val user: String, private val password: String
         request("PUT", path, listOf("If-None-Match: *", "Content-Type: application/octet-stream"), from, length, ByteArrayOutputStream())
     }
     fun folder(path: String) { request("MKCOL", path, into = ByteArrayOutputStream()) }
+
+    /** Apaga no servidor. Uma pasta vai com tudo dentro. */
+    fun delete(path: String) { check(path); request("DELETE", path, into = ByteArrayOutputStream()) }
+    private fun check(path: String) { if (path.trimEnd('/') == root.trimEnd('/') || !path.startsWith(root)) throw IOException("Item inválido") }
+    private fun url(path: String) = "https://$host${if (port != 443) ":$port" else ""}$path"
+
+    /** Um nome que ainda não existe na pasta. */
+    fun freeName(name: String, taken: Set<String>): String {
+        val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+        var free = name; var n = 2
+        while (free in taken) free = name.substring(0, dot) + " (${n++})" + name.substring(dot)
+        return free
+    }
+
+    /** Copia ou move dentro do mesmo servidor, sem escrever por cima de nada. */
+    fun transfer(item: Item, to: String, cut: Boolean) {
+        check(item.path)
+        val parent = item.path.trimEnd('/').substringBeforeLast('/') + "/"
+        if (cut && parent == to.trimEnd('/') + "/") return
+        if (item.folder && (to.trimEnd('/') + "/").startsWith(item.path.trimEnd('/') + "/")) throw IOException("Não dá para pôr uma pasta dentro dela mesma")
+        val name = freeName(item.name, list(to).map { it.name }.toSet())
+        request(if (cut) "MOVE" else "COPY", item.path, listOf("Destination: ${url(child(to, name, item.folder))}", "Overwrite: F") +
+            if (item.folder) listOf("Depth: infinity") else emptyList(), into = ByteArrayOutputStream())
+    }
+
+    fun rename(item: Item, name: String) {
+        check(item.path)
+        val parent = item.path.trimEnd('/').substringBeforeLast('/') + "/"
+        request("MOVE", item.path, listOf("Destination: ${url(child(parent, name, item.folder))}", "Overwrite: F"), into = ByteArrayOutputStream())
+    }
+
+    /** Baixa um arquivo ou uma pasta inteira para o aparelho. */
+    fun fetch(item: Item, dir: File, moved: (Long) -> Unit = {}): File {
+        val name = item.name.replace('/', '_').trimStart('.').ifEmpty { "arquivo" }
+        val f = Core.free(dir, name)
+        if (item.folder) {
+            if (!f.mkdirs()) throw IOException("Não deu para criar a pasta $name")
+            for (k in list(item.path)) fetch(k, f, moved)
+            return f
+        }
+        try {
+            f.outputStream().use { download(item.path, it) }
+            if (f.length() != item.size) throw IOException("O download de ${item.name} ficou incompleto")
+        } catch (e: Exception) { f.delete(); throw e }
+        moved(f.length())
+        return f
+    }
+
+    /** Envia um arquivo ou uma pasta inteira. Só volta sem erro se o tamanho no servidor conferir. */
+    fun send(f: File, to: String, moved: (Long) -> Unit = {}) {
+        val name = freeName(f.name, list(to).map { it.name }.toSet())
+        if (f.isDirectory) {
+            val kids = f.listFiles() ?: throw IOException("Sem acesso a ${f.name}")
+            val made = child(to, name, true)
+            folder(made)
+            for (k in kids) send(k, made, moved)
+            return
+        }
+        val length = f.length()
+        f.inputStream().use { upload(child(to, name), it, length) }
+        if (list(to).none { it.name == name && it.size == length }) throw IOException("O envio de ${f.name} não pôde ser conferido")
+        moved(length)
+    }
 }

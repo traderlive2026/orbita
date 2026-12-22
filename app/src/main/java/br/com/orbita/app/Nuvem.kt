@@ -57,6 +57,8 @@ class Nuvem : Activity() {
     private var path: String? = null          // null = tela com as nuvens
     private var items: List<Dav.Item> = emptyList()
     private var busy = false
+    private val selected = LinkedHashMap<String, Dav.Item>()
+    private lateinit var actions: LinearLayout
     private val trail = ArrayList<String>()
 
     private fun inbox() = File(Environment.getExternalStorageDirectory(), Environment.DIRECTORY_DOWNLOADS + "/Órbita")
@@ -72,14 +74,17 @@ class Nuvem : Activity() {
                 setOnClickListener { menu(it) }
             }, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
-        list = GridView(this).apply { selector = focusable(); setDrawSelectorOnTop(true); selector.alpha = 110; setOnItemClickListener { _, _, i, _ -> tap(i) } }
+        list = GridView(this).apply { selector = focusable(); setDrawSelectorOnTop(true); selector.alpha = 110; setOnItemClickListener { _, _, i, _ -> tap(i) }
+            setOnItemLongClickListener { _, _, i, _ -> val it = items.getOrNull(i); if (path != null && it != null) { toggle(it); true } else false } }
         vista = Vista(this, list)
+        actions = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER; setPadding(dp(8), dp(6), dp(8), dp(8)); visibility = View.GONE }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(BG)
             @Suppress("DEPRECATION")
             setOnApplyWindowInsetsListener { v, i -> v.setPadding(i.systemWindowInsetLeft, i.systemWindowInsetTop, i.systemWindowInsetRight, i.systemWindowInsetBottom); i }
             addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, dp(60)))
             addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, -2))
         })
         home()
     }
@@ -90,7 +95,7 @@ class Nuvem : Activity() {
     private var current: Conta? = null
 
     private fun home() {
-        path = null; trail.clear(); dav = null; current = null; title.text = "Nuvem"
+        path = null; trail.clear(); selected.clear(); actions.visibility = View.GONE; dav = null; current = null; title.text = "Nuvem"
         accounts = Contas.list(prefs)
         val rows = accounts.map { Vista.Entry(it.nome, it.nome, "", R.drawable.t_cloud) } +
             listOf("+ Google Drive", "+ Nextcloud", "+ TrueNAS / WebDAV", "OneDrive (Microsoft)").map { Vista.Entry(it, it, "", R.drawable.t_cloud) }
@@ -98,7 +103,7 @@ class Nuvem : Activity() {
         list.requestFocus()
     }
 
-    override fun onResume() { super.onResume(); if (path == null) home() }
+    override fun onResume() { super.onResume(); if (path == null) home() else bar() }
 
     private fun tap(i: Int) {
         val p = path
@@ -114,8 +119,97 @@ class Nuvem : Activity() {
             return
         }
         val it = items.getOrNull(i) ?: return
-        if (it.folder) { trail.add(p); load(it.path) }
-        else confirm("Baixar ${it.name}?", "${Core.size(it.size)}\nVai para Downloads/Órbita.", "Baixar") { download(it) }
+        if (selected.isNotEmpty()) toggle(it)
+        else if (it.folder) { trail.add(p); load(it.path) }
+        else AlertDialog.Builder(this).setTitle(it.name).setItems(arrayOf("Baixar para o aparelho", "Marcar")) { _, w -> if (w == 0) download(listOf(it)) else toggle(it) }.show()
+    }
+
+    // ---------- marcar, copiar, mover, apagar ----------
+    private fun toggle(i: Dav.Item) {
+        if (selected.remove(i.path) == null) selected[i.path] = i
+        heading(); bar(); vista.refresh()
+    }
+
+    private fun heading() {
+        val d = dav ?: return; val p = path ?: return
+        title.text = if (selected.isNotEmpty()) "${selected.size} selecionado" + (if (selected.size > 1) "s" else "")
+            else if (p == d.root) (if (current?.tipo == "nextcloud") "Nextcloud" else "TrueNAS / WebDAV") else Uri.decode(p.trimEnd('/').substringAfterLast('/'))
+    }
+
+    private fun bar() {
+        actions.removeAllViews()
+        fun add(t: String, run: () -> Unit) = actions.addView(label(t, 13f, GOLD).apply {
+            gravity = android.view.Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF1B1B1B.toInt(), 24)
+            setOnClickListener { run() }
+        }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
+        if (path != null && selected.isNotEmpty()) {
+            val pick = selected.values.toList()
+            add("Copiar") { take(pick, false) }
+            add("Mover") { take(pick, true) }
+            add("Baixar") { download(pick) }
+            add("Apagar") { remove(pick) }
+            if (pick.size == 1) add("Renomear") { rename(pick[0]) }
+        } else if (path != null && (Area.dav.isNotEmpty() || Area.files.isNotEmpty())) {
+            add(if (Area.cut) "Mover para cá" else "Colar aqui") { paste() }
+            add("Cancelar") { Area.clear(); bar() }
+        }
+        actions.visibility = if (actions.childCount > 0) View.VISIBLE else View.GONE
+    }
+
+    private fun key() = current?.let { it.tipo + "|" + it.servidor + "|" + it.usuario } ?: ""
+
+    private fun take(l: List<Dav.Item>, cut: Boolean) {
+        Area.clear(); Area.dav = l; Area.cut = cut; Area.server = dav; Area.serverKey = key(); selected.clear(); show()
+        toast("Abra o destino, na nuvem ou no aparelho, e toque em \"" + (if (cut) "Mover para cá" else "Colar aqui") + "\"")
+    }
+
+    private fun paste() {
+        val d = dav ?: return
+        val to = path ?: return
+        val remote = Area.dav; val local = Area.files; val cut = Area.cut
+        val source = Area.server; val other = remote.isNotEmpty() && Area.serverKey != key()
+        Area.clear()
+        work(if (cut) "Movendo" else "Copiando", "Pronto", { load(to) }) {
+            for (i in remote) {
+                if (!other) { d.transfer(i, to, cut); continue }
+                // De um servidor para outro: passa pelo aparelho, numa pasta temporária.
+                val s = source ?: throw IOException("Copie de novo")
+                val temp = File(cacheDir, "entre-servidores").apply { deleteRecursively(); mkdirs() }
+                try { d.send(s.fetch(i, temp), to); if (cut) s.delete(i.path) } finally { temp.deleteRecursively() }
+            }
+            for (f in local) {
+                val old = if (f.isDirectory) f.walkTopDown().filter { it.isFile }.toList() else listOf(f)
+                d.send(f, to)
+                // Só apaga do aparelho depois que o servidor confirmou tudo.
+                if (cut) { if (!f.deleteRecursively()) throw IOException("Foi enviado, mas o original de ${f.name} não pôde ser apagado"); old.forEach { scan(it) } }
+            }
+        }
+    }
+
+    private fun download(l: List<Dav.Item>) {
+        val d = dav ?: return
+        work("Baixando", "Salvo em Downloads/Órbita", { selected.clear(); show() }) {
+            val dir = inbox().apply { mkdirs() }
+            for (i in l) { val f = d.fetch(i, dir); if (f.isDirectory) f.walkTopDown().filter { it.isFile }.forEach { scan(it) } else scan(f) }
+        }
+    }
+
+    private fun remove(l: List<Dav.Item>) {
+        val d = dav ?: return; val here = path ?: return
+        val warn = if (current?.tipo == "nextcloud") "Vão para a lixeira do Nextcloud, se ela estiver ligada no servidor." else "No TrueNAS / WebDAV NÃO há lixeira: não dá para desfazer."
+        confirm("Apagar ${l.size} item(ns) do servidor?", warn + "\n\n" + l.take(5).joinToString("\n") { it.name } + if (l.size > 5) "\n…" else "", "Apagar") {
+            work("Apagando", "Apagado", { load(here) }) { for (i in l) d.delete(i.path) }
+        }
+    }
+
+    private fun rename(i: Dav.Item) {
+        val d = dav ?: return; val here = path ?: return
+        val f = field("Nome", InputType.TYPE_CLASS_TEXT, i.name)
+        AlertDialog.Builder(this).setTitle("Renomear").setView(f).setPositiveButton("OK") { _, _ ->
+            val n = f.text.toString().trim()
+            if (n.isEmpty() || n.contains('/') || n == "." || n == "..") toast("Nome inválido")
+            else work("Renomeando", "Pronto", { load(here) }) { d.rename(i, n) }
+        }.setNegativeButton("Cancelar", null).show()
     }
 
     private fun enter(c: Conta) {
@@ -242,25 +336,17 @@ class Nuvem : Activity() {
     private fun load(to: String) {
         val d = dav ?: return
         var l: List<Dav.Item> = emptyList()
-        work("Abrindo", "", { items = l; path = to; show() }) { l = d.list(to) }
+        work("Abrindo", "", { selected.clear(); items = l; path = to; show() }) { l = d.list(to) }
     }
 
     private fun show() {
-        val p = path!!
-        title.text = if (p == dav!!.root) (if (current?.tipo == "nextcloud") "Nextcloud" else "TrueNAS / WebDAV") else Uri.decode(p.trimEnd('/').substringAfterLast('/'))
+        heading(); bar()
         val d = dav!!
         vista.show(items.map { i ->
             val picture = current?.tipo == "nextcloud" && !i.folder && kind(File(i.name)).let { k -> k == Kind.IMAGE || k == Kind.VIDEO }
             Vista.Entry(d.root + "|" + i.path + "|" + i.size, i.name, if (i.folder) "Pasta" else Core.size(i.size), iconFor(i.name, i.folder), if (picture) { { d.preview(i.path) } } else null)
-        })
+        }) { key -> selected.values.any { key == d.root + "|" + it.path + "|" + it.size } }
         list.requestFocus()
-    }
-
-    private fun download(item: Dav.Item) = work("Baixando", "Salvo em Downloads/Órbita") {
-        val dir = inbox().apply { mkdirs() }
-        val f = Core.free(dir, item.name.replace('/', '_').trimStart('.').ifEmpty { "arquivo" })
-        try { f.outputStream().use { dav!!.download(item.path, it) } } catch (e: Exception) { f.delete(); throw e }
-        scan(f)
     }
 
     private fun upload(uris: List<Uri>) {
@@ -295,6 +381,7 @@ class Nuvem : Activity() {
                     else work("Criando", "Pasta criada", { load(here) }) { dav!!.folder(dav!!.child(here, n, true)) }
                 }.setNegativeButton("Cancelar", null).show()
             }
+            add("Selecionar tudo") { items.forEach { selected[it.path] = it }; show() }
             add("Atualizar") { load(here) }
             vista.menu(m) { show() }
         }
@@ -308,6 +395,8 @@ class Nuvem : Activity() {
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onBackPressed() {
         when {
+            busy -> {}
+            selected.isNotEmpty() -> { selected.clear(); show() }
             trail.isNotEmpty() -> load(trail.removeAt(trail.size - 1))
             path != null -> home()
             else -> super.onBackPressed()

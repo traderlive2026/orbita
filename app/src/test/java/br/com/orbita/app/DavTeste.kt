@@ -47,4 +47,28 @@ class DavTeste {
         assertThrows(Exception::class.java) { Dav("127.0.0.1:8443", "ana", "s3nha teste", path = "/", pin = "00:" + print.drop(3).replaceFirst(print[3], '0')).list() }
         assertThrows(javax.net.ssl.SSLException::class.java) { Dav("127.0.0.1:8443", "ana", "s3nha teste", path = "/").list() }
     }
+
+    @Test fun copiarMoverRenomearApagar() {
+        assumeTrue(File("/tmp/dav/k.p12").exists())
+        val print = Dav.certificate("127.0.0.1:8443")
+        val d = Dav("127.0.0.1:8443", "ana", "s3nha teste", path = "/", pin = print)
+        val base = d.child(d.root, "ops ${System.nanoTime()}", true); d.folder(base)
+        val local = File.createTempFile("orb", "").apply { delete(); mkdirs() }
+        File(local, "origem/sub").mkdirs(); File(local, "origem/a b & c.txt").writeText("um"); File(local, "origem/sub/ç.txt").writeText("dois")
+        d.send(File(local, "origem"), base)
+        val o = d.list(base).single()
+        d.transfer(o, base, false)
+        assertEquals(listOf("origem", "origem (2)"), d.list(base).map { it.name }.sorted())
+        assertThrows(Exception::class.java) { d.transfer(o, o.path, false) }
+        val copy = d.list(base).first { it.name == "origem (2)" }
+        d.transfer(copy, o.path, true)
+        assertTrue(d.list(o.path).any { it.name == "origem (2)" })
+        d.rename(o, "novo nome")
+        val n = d.list(base).single(); assertEquals("novo nome", n.name)
+        val down = d.fetch(n, File(local, "volta").apply { mkdirs() })
+        assertEquals("um", File(down, "a b & c.txt").readText()); assertEquals("dois", File(down, "sub/ç.txt").readText())
+        assertThrows(Exception::class.java) { d.delete(d.root) }
+        d.delete(n.path); assertTrue(d.list(base).isEmpty())
+        d.delete(base); local.deleteRecursively()
+    }
 }

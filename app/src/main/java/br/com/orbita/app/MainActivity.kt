@@ -447,6 +447,21 @@ class MainActivity : Activity() {
         val inApp = k == Kind.IMAGE || k == Kind.VIDEO || k == Kind.AUDIO || f.extension.lowercase() in listOf("pdf", "txt")
         if (inApp) { Viewer.show(this, f, files.filter { kind(it) == k }, screen.secret); return }
         if (screen.secret) return toast("Este tipo abre em outro app. Use \"Mostrar\" para tirar do cofre.")
+        if (f.extension.lowercase() == "zip") {
+            AlertDialog.Builder(this).setTitle(f.name).setItems(arrayOf("Extrair aqui", "Abrir com outro app")) { _, w -> if (w == 0) extract(f) else external(f) }.show()
+            return
+        }
+        external(f)
+    }
+
+    private fun extract(f: File) {
+        var out: File? = null
+        work("Extraindo", "Extraído", { out?.let { folder(it, it.name, false) } }) { changed, moved ->
+            out = Zip.extract(f, f.parentFile!!, moved).also { changed += leaves(it) }
+        }
+    }
+
+    private fun external(f: File) {
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(Arquivos.uri(f), Arquivos.type(f.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { startActivity(i) }.onFailure { toast("Nenhum app abre este arquivo") }
     }
@@ -472,7 +487,7 @@ class MainActivity : Activity() {
             add("Mais") { more(pick) }
         } else if (s.kindOf == "vault" || s.kindOf == "vaultType") {
             add("+ Adicionar") { addToVault() }
-        } else if ((Area.files.isNotEmpty() || Area.drive.isNotEmpty()) && s.dir != null) {
+        } else if (Area.any && s.dir != null) {
             add(if (Area.cut) "Mover para cá" else "Colar aqui") { paste(s.dir) }
             add("Cancelar") { Area.clear(); bar(screen) }
         }
@@ -516,6 +531,7 @@ class MainActivity : Activity() {
 
     private fun paste(dir: File) {
         val l = Area.files; val remote = Area.drive; val cut = Area.cut; val session = Area.session
+        val cloud = Area.dav; val server = Area.server
         Area.clear()
         work(if (cut) "Movendo" else "Copiando", "Pronto") { changed, moved ->
             for (i in remote) {
@@ -523,6 +539,11 @@ class MainActivity : Activity() {
                 changed += leaves(d.download(i, dir, moved))
                 // Só vai para a lixeira do Drive depois de baixado e conferido.
                 if (cut && !d.hasGoogle(i)) d.trash(i)
+            }
+            for (i in cloud) {
+                val d = server ?: throw java.io.IOException("Abra a nuvem de novo")
+                changed += leaves(d.fetch(i, dir, moved))
+                if (cut) d.delete(i.path)
             }
             for (f in l) {
                 val old = leaves(f)
@@ -582,10 +603,15 @@ class MainActivity : Activity() {
     private fun more(l: List<File>) {
         val one = l.singleOrNull()
         val names = mutableListOf("Selecionar tudo")
+        if (!screen.secret) names += "Compactar em ZIP"
         if (one != null) { names += "Renomear"; names += "Detalhes" }
         AlertDialog.Builder(this).setItems(names.toTypedArray()) { _, i ->
             when (names[i]) {
                 "Selecionar tudo" -> { selected.addAll(files); render() }
+                "Compactar em ZIP" -> {
+                    val into = screen.dir ?: File(Data.downloads(), "Órbita")
+                    work("Compactando", "ZIP criado em ${into.name}") { changed, moved -> into.mkdirs(); changed += Zip.compress(l, into, moved) }
+                }
                 "Renomear" -> rename(one!!)
                 else -> small.execute { val n = Core.total(one!!); main.post { alert(one.name, "${Core.size(n)}\n\n" + if (screen.secret) "Pasta oculta" else one.parent) } }
             }
@@ -688,11 +714,28 @@ class MainActivity : Activity() {
                 if (my != seq) return@post
                 show(big)
                 val head = label(sums.joinToString("\n") { "${it.first}:  ${Core.size(it.second)}" } + "\n\nMaiores arquivos:", 14f, TEXT).apply { setPadding(dp(20), dp(12), dp(20), dp(8)) }
+                val chips = LinearLayout(this).apply { setPadding(dp(12), 0, dp(12), dp(8)) }
+                for ((name, open) in listOf<Pair<String, () -> Unit>>(
+                    "Arquivos grandes" to { go(Screen("Arquivos grandes") { Data.all(this, null).filter { it.length() >= 50L shl 20 }.sortedByDescending { it.length() } }) },
+                    "Repetidos" to { toast("Aparecem só as cópias a mais; o original fica de fora"); go(Screen("Cópias repetidas") { Limpeza.repeated(Data.all(this, null)) }) },
+                    "APKs já instalados" to { go(Screen("APKs já instalados") { Data.all(this, Kind.APK).filter { installed(it) } }) }))
+                    chips.addView(label(name, 13f, GOLD).apply {
+                        gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF1B1B1B.toInt(), 24)
+                        setOnClickListener { open() }
+                    }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
                 val list = body.getChildAt(0); body.removeAllViews()
-                body.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(head); addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)) })
+                body.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(head); addView(chips); addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)) })
             }
         }
     }
+
+    /** O instalador já cumpriu o papel: o mesmo app, nesta versão ou mais nova, está instalado. */
+    @Suppress("DEPRECATION")
+    private fun installed(f: File): Boolean = runCatching {
+        val apk = packageManager.getPackageArchiveInfo(f.path, 0)!!
+        val now = packageManager.getPackageInfo(apk.packageName, 0)
+        (if (Build.VERSION.SDK_INT >= 28) now.longVersionCode >= apk.longVersionCode else now.versionCode >= apk.versionCode)
+    }.getOrDefault(false)
 
     override fun onKeyUp(code: Int, e: KeyEvent): Boolean {
         if (code == KeyEvent.KEYCODE_MENU) { menu(title); return true }

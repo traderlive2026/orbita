@@ -15,7 +15,7 @@ Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 - Várias contas de Google Drive (as do aparelho), Nextcloud e TrueNAS/WebDAV. Sair: menu ⋮.
 - TrueNAS: pelo app WebDAV, com HTTPS. Certificado próprio pede confirmação e fica fixado. SMB não é suportado.
 - No menu ⋮, "Exibir como": Lista, Ícones ou Miniaturas (Nextcloud e Google Drive).
-- Nextcloud: endereço (https), usuário e senha de app. As pastas abrem dentro do Órbita. Não apaga nada no servidor.
+- Nextcloud: endereço (https), usuário e senha de app. As pastas abrem dentro do Órbita. Copia, move, renomeia e apaga (no TrueNAS não há lixeira).
 - Google Drive: abre dentro do Órbita (copiar, mover, renomear, apagar para a lixeira). Precisa do cadastro
   no Google Cloud: API do Drive ativada e cliente OAuth "Android" com o pacote br.com.orbita.app e o SHA-1 da chave.
   Documentos do Google baixam como PDF e, ao mover para o aparelho, o original fica no Drive.
@@ -25,6 +25,10 @@ Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 - Pasta Reservado, menu ⋮, "Buscar no WhatsApp": mostra o WhatsApp do mesmo espaço onde o Órbita está.
 - WhatsApp duplicado: tente ativar o Órbita em "Apps duplos" do HyperOS, ou compartilhe do WhatsApp para o Órbita.
   Nenhum dos dois caminhos foi testado num aparelho.
+
+## Limpeza e ZIP
+- Análise: Arquivos grandes, Repetidos (só as cópias a mais) e APKs já instalados.
+- ZIP: toque para extrair; marque e use Mais, "Compactar em ZIP". ZIP com senha não é suportado.
 
 ## Chaves
 A pasta chaves assina o app. Guarde, não envie para ninguém e não coloque no GitHub.

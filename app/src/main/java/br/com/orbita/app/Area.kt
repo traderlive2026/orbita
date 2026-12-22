@@ -9,5 +9,9 @@ object Area {
     var cut = false
     var session: Gdrive? = null
     var account = ""          // de que conta do Drive vieram os itens copiados
-    fun clear() { files = emptyList(); drive = emptyList() }
+    var dav: List<Dav.Item> = emptyList()
+    var server: Dav? = null
+    var serverKey = ""
+    val any get() = files.isNotEmpty() || drive.isNotEmpty() || dav.isNotEmpty()
+    fun clear() { files = emptyList(); drive = emptyList(); dav = emptyList() }
 }
