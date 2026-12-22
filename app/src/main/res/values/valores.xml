@@ -1,0 +1,11 @@
+<resources>
+    <string name="app">Órbita</string>
+    <color name="preto">#000000</color>
+    <color name="fundo">#121212</color>
+    <style name="Orbita" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/fundo</item>
+        <item name="android:statusBarColor">#1E1E1E</item>
+        <item name="android:navigationBarColor">#121212</item>
+        <item name="android:colorAccent">#CDBB8A</item>
+    </style>
+</resources>
