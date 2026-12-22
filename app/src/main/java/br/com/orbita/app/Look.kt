@@ -35,8 +35,8 @@ class Pie(c: android.content.Context, var used: Float = 0f) : View(c) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     override fun onDraw(g: Canvas) {
         val s = minOf(width, height) * .8f; val x = (width - s) / 2; val y = (height - s) / 2
-        p.style = Paint.Style.FILL; p.color = 0xFF211D13.toInt(); g.drawOval(x, y, x + s, y + s, p)
-        p.color = 0xFFBDA874.toInt(); g.drawArc(x, y, x + s, y + s, -90f, 360 * used, true, p)
-        p.style = Paint.Style.STROKE; p.strokeWidth = dp(1).toFloat(); p.color = 0xFF6E6141.toInt(); g.drawOval(x, y, x + s, y + s, p)
+        p.style = Paint.Style.FILL; p.color = 0xFF1F2022.toInt(); g.drawOval(x, y, x + s, y + s, p)
+        p.color = 0xFFB4BAC3.toInt(); g.drawArc(x, y, x + s, y + s, -90f, 360 * used, true, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = dp(1).toFloat(); p.color = 0xFFCDBB8A.toInt(); g.drawOval(x, y, x + s, y + s, p)
     }
 }
