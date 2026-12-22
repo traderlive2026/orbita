@@ -4,7 +4,7 @@
 Envie o arquivo o arquivo .apk para o celular, tablet ou TV e toque nele.
 Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 
-## Pastas ocultas
+## Pasta oculta (Reservado)
 - Abrir: faça o gesto de pinça (junte dois dedos) na tela. Na TV, segure OK no nome no alto da tela.
 - Na primeira vez você cria uma senha. Depois abre com a digital ou com a senha. Não há como recuperar a senha.
 - Ocultar: segure o dedo num arquivo, marque o que quiser e toque em Ocultar.
@@ -22,7 +22,7 @@ Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 - OneDrive: pelo app oficial; "Pegar arquivos" copia para Downloads/Órbita. Para enviar, marque e toque em Enviar.
 
 ## WhatsApp
-- Pasta Reservado, menu ⋮, "Buscar no WhatsApp": mostra o WhatsApp do mesmo espaço onde o Órbita está.
+- Reservado, menu ⋮, "Buscar no WhatsApp": mostra o WhatsApp do mesmo espaço onde o Órbita está.
 - WhatsApp duplicado: tente ativar o Órbita em "Apps duplos" do HyperOS, ou compartilhe do WhatsApp para o Órbita.
   Nenhum dos dois caminhos foi testado num aparelho.
 

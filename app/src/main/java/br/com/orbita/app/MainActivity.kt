@@ -42,7 +42,7 @@ import android.widget.Toast
 import java.io.File
 import java.util.concurrent.Executors
 
-/** Nome da segunda pasta oculta. No disco ela continua em "whats", para nada se perder. */
+/** Nome da pasta oculta. No disco ela continua em "cofre", para nada se perder. */
 const val SECOND = "Reservado"
 
 class MainActivity : Activity() {
@@ -67,7 +67,6 @@ class MainActivity : Activity() {
     var viewer: android.app.Dialog? = null
 
     val vault by lazy { Vault(File(filesDir, "cofre"), File(filesDir, "cofre.idx")) }
-    val whats by lazy { Vault(File(filesDir, "whats"), File(filesDir, "whats.idx")) }
     private val prefs by lazy { getSharedPreferences("orbita", MODE_PRIVATE) }
 
     private val pinch by lazy {
@@ -205,7 +204,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun secretHome() = Screen("Pastas ocultas", true, kindOf = "secret")
+    private fun secretHome(): Screen {
+        // Havia duas pastas ocultas; o que estava na outra vem para a única.
+        runCatching { vault.absorb(Vault(File(filesDir, "whats"), File(filesDir, "whats.idx"))) }
+        return vaultScreen(vault, SECOND)
+    }
     private fun vaultScreen(v: Vault, name: String) = Screen(name, true, v.dir, "vault") { list(v.dir) }
 
     private fun picker(name: String, load: () -> List<File>) {
@@ -270,7 +273,6 @@ class MainActivity : Activity() {
         bar(s)
         when (s.kindOf) {
             "home" -> home()
-            "secret" -> secretTiles()
             "vault" -> vaultTiles(s, my)
             "apps" -> apps(my)
             "analysis" -> analysis(my)
@@ -346,13 +348,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun secretTiles() {
-        val l = listOf(
-            Tile("Cofre", "${vault.dir.listFiles()?.size ?: 0} itens", R.drawable.t_lock) { go(vaultScreen(vault, "Cofre")) },
-            Tile(SECOND, "${whats.dir.listFiles()?.size ?: 0} itens", R.drawable.t_folder) { go(vaultScreen(whats, SECOND)) })
-        body.removeAllViews(); val g = tiles(l); body.addView(g); g.requestFocus()
-    }
-
     private fun cometa() {
         val i = packageManager.getLaunchIntentForPackage(COMETA) ?: packageManager.getLeanbackLaunchIntentForPackage(COMETA)
         if (i != null) startActivity(i) else toast("O Cometa não está instalado neste aparelho")
@@ -369,7 +364,6 @@ class MainActivity : Activity() {
         val asGrid = l.isNotEmpty() && mediaCount * 2 > l.size
         if (l.isEmpty()) {
             val t = when {
-                s.kindOf == "vault" && s.title == SECOND -> "Vazio.\n\nToque em ⋮ e em \"Buscar no WhatsApp\", ou no WhatsApp escolha Compartilhar e depois Órbita."
                 s.kindOf == "vault" -> "Vazio.\n\nToque em \"+ Adicionar\" para escolher o que ocultar."
                 !access() && !s.secret -> "Sem permissão para ver os arquivos.\nToque em ⋮ e em \"Permitir acesso\"."
                 else -> "Nada aqui."
@@ -556,10 +550,9 @@ class MainActivity : Activity() {
 
     private fun hide(l: List<File>) {
         val start = {
-            // Vai para a pasta oculta em que a pessoa está; de fora delas, para o Cofre.
-            val into = if (stack.any { it.dir == whats.dir }) whats else vault
+            val into = vault
             val picking = screen.kindOf == "pick"
-            work("Ocultando", "Guardado nas pastas ocultas", { if (picking && screen.kindOf == "pick") onBackPressed() }) { changed, moved ->
+            work("Ocultando", "Guardado em $SECOND", { if (picking && screen.kindOf == "pick") onBackPressed() }) { changed, moved ->
                 for (f in l) { val old = leaves(f); try { into.hide(f, moved) } finally { changed += old } }
             }
         }
@@ -571,7 +564,7 @@ class MainActivity : Activity() {
     }
 
     private fun restore(l: List<File>) {
-        val v = if (l.first().parentFile == whats.dir) whats else vault
+        val v = vault
         val fallback = File(Data.downloads(), "Órbita")
         work("Devolvendo", "Voltou para a pasta de origem") { changed, moved ->
             for (f in l) changed += leaves(if (f.parentFile == v.dir) v.restore(f, fallback, moved) else Core.move(f, fallback.apply { mkdirs() }, moved))
@@ -644,11 +637,11 @@ class MainActivity : Activity() {
             for ((k, t) in listOf("nome" to "Ordenar por nome", "data" to "Ordenar por data", "tamanho" to "Ordenar por tamanho"))
                 add(t) { prefs.edit().putString("ordem", k).apply(); render() }
         }
-        if (s.kindOf == "vault" && s.title == SECOND) add("Buscar no WhatsApp") { picker("Escolha no WhatsApp") { Data.whatsapp() } }
+        if (s.kindOf == "vault") add("Buscar no WhatsApp") { picker("Escolha no WhatsApp") { Data.whatsapp() } }
         if (s.secret) {
             add("Trocar senha") { newPassword { toast("Senha trocada") } }
             add(if (prefs.getBoolean("digital", true)) "Não usar digital" else "Usar digital") { prefs.edit().putBoolean("digital", !prefs.getBoolean("digital", true)).apply() }
-            add("Fechar cofre") { lock() }
+            add("Fechar pasta oculta") { lock() }
         } else {
             add(if (prefs.getBoolean("ocultos", false)) "Esconder arquivos com ponto" else "Ver arquivos com ponto") {
                 prefs.edit().putBoolean("ocultos", !prefs.getBoolean("ocultos", false)).apply(); render() }

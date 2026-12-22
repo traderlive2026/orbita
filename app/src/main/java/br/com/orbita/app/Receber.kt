@@ -16,9 +16,9 @@ class Receber : Activity() {
         val uris: List<Uri> = if (intent.action == Intent.ACTION_SEND_MULTIPLE) intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList()
             else listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
         if (uris.isEmpty() || b != null) { finish(); return }
-        val names = arrayOf("Pasta Cofre", "Pasta $SECOND")
-        android.app.AlertDialog.Builder(this).setTitle("Guardar ${uris.size} arquivo(s) em")
-            .setItems(names) { _, i -> save(uris, File(filesDir, if (i == 0) "cofre" else "whats")) }
+        android.app.AlertDialog.Builder(this).setTitle("Guardar ${uris.size} arquivo(s) em $SECOND?")
+            .setPositiveButton("Guardar") { _, _ -> save(uris, File(filesDir, "cofre")) }
+            .setNegativeButton("Cancelar") { _, _ -> finish() }
             .setOnCancelListener { finish() }.show()
     }
 

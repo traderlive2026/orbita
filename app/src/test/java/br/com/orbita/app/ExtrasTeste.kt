@@ -32,4 +32,13 @@ class ExtrasTeste {
         val c = tmp.newFile("c").apply { writeText("outro") }
         assertEquals(listOf(b), Limpeza.repeated(listOf(a, b, c, a)))
     }
+
+    @Test fun duasPastasViramUma() {
+        val origin = tmp.newFolder("dcim"); val x = File(origin, "a.jpg").apply { writeText("1") }; val y = File(tmp.newFolder("z"), "a.jpg").apply { writeText("2") }
+        val one = Vault(tmp.newFolder("um"), tmp.newFile("um.idx")); val two = Vault(tmp.newFolder("dois"), tmp.newFile("dois.idx"))
+        one.hide(y); two.hide(x); one.absorb(two)
+        assertEquals(2, one.dir.list()!!.size); assertTrue(two.dir.list()!!.isEmpty())
+        one.restore(File(one.dir, "a (2).jpg"), tmp.newFolder("r"))
+        assertEquals("1", File(origin, "a (2).jpg").readText())
+    }
 }

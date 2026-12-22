@@ -87,6 +87,14 @@ class Vault(val dir: File, private val index: File) {
         write(read().apply { put(d.name, from) })
         return d
     }
+    /** Traz tudo de outra pasta oculta, lembrando de onde cada arquivo veio. */
+    fun absorb(other: Vault) {
+        val from = other.read()
+        for (f in other.dir.listFiles() ?: return) {
+            val d = Core.move(f, dir)
+            from[f.name]?.let { origin -> write(read().apply { put(d.name, origin) }) }
+        }
+    }
     /** Devolve para a pasta de onde veio; se ela não existir mais, para a reserva. */
     fun restore(f: File, fallback: File, moved: (Long) -> Unit = {}): File {
         val m = read()
