@@ -58,8 +58,6 @@ class MainActivity : Activity() {
     private lateinit var actions: LinearLayout
     private val selected = LinkedHashSet<File>()
     private var files: List<File> = emptyList()
-    private var clip: List<File> = emptyList()
-    private var cutting = false
     private var unlocked = false
     private var busy = false
     private var seq = 0
@@ -155,7 +153,7 @@ class MainActivity : Activity() {
             while (stack.size > 1 && stack.any { it.secret }) stack.removeAt(stack.size - 1)
             thumbs.evictAll(); selected.clear(); render()
         }
-        if (clip.any { Core.inside(it, filesDir) }) clip = emptyList()
+        if (Area.files.any { Core.inside(it, filesDir) }) Area.files = emptyList()
     }
 
     // ---------- cofre ----------
@@ -458,16 +456,16 @@ class MainActivity : Activity() {
             add("Mais") { more(pick) }
         } else if (s.kindOf == "vault") {
             add("+ Adicionar") { addToVault() }
-        } else if (clip.isNotEmpty() && s.dir != null) {
-            add(if (cutting) "Mover para cá" else "Colar aqui") { paste(s.dir) }
-            add("Cancelar") { clip = emptyList(); bar(screen) }
+        } else if ((Area.files.isNotEmpty() || Area.drive.isNotEmpty()) && s.dir != null) {
+            add(if (Area.cut) "Mover para cá" else "Colar aqui") { paste(s.dir) }
+            add("Cancelar") { Area.clear(); bar(screen) }
         }
         actions.visibility = if (actions.childCount > 0) View.VISIBLE else View.GONE
     }
 
     private fun take(l: List<File>, cut: Boolean) {
-        clip = l; cutting = cut; selected.clear(); render()
-        toast("Abra a pasta de destino (pelo Armazenamento) e toque em \"" + (if (cut) "Mover para cá" else "Colar aqui") + "\"")
+        Area.clear(); Area.files = l; Area.cut = cut; selected.clear(); render()
+        toast("Abra o destino (Armazenamento ou Nuvem) e toque em \"" + (if (cut) "Mover para cá" else "Colar aqui") + "\"")
     }
 
     /** Roda uma operação fora da tela, mostrando o andamento, e avisa a galeria do que mudou. */
@@ -501,8 +499,15 @@ class MainActivity : Activity() {
     private fun leaves(f: File): List<File> = if (f.isDirectory) f.walkTopDown().filter { it.isFile }.toList() else listOf(f)
 
     private fun paste(dir: File) {
-        val l = clip; val cut = cutting; clip = emptyList()
+        val l = Area.files; val remote = Area.drive; val cut = Area.cut; val session = Area.session
+        Area.clear()
         work(if (cut) "Movendo" else "Copiando", "Pronto") { changed, moved ->
+            for (i in remote) {
+                val d = session ?: throw java.io.IOException("Abra o Drive de novo")
+                changed += leaves(d.download(i, dir, moved))
+                // Só vai para a lixeira do Drive depois de baixado e conferido.
+                if (cut && !d.hasGoogle(i)) d.trash(i)
+            }
             for (f in l) {
                 val old = leaves(f)
                 val d = if (cut) Core.move(f, dir, moved) else Core.copy(f, dir, moved)

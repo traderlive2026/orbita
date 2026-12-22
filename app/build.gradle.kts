@@ -34,3 +34,4 @@ android {
     dependenciesInfo { includeInApk = false; includeInBundle = false }
 }
 dependencies { testImplementation("junit:junit:4.13.2") }
+dependencies { testImplementation(System.getenv("JSON_JAR")?.let { files(it) } ?: "org.json:json:20240303") }

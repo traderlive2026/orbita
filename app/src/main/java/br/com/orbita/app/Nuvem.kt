@@ -93,7 +93,7 @@ class Nuvem : Activity() {
     private fun tap(i: Int) {
         val p = path
         if (p == null) {
-            when (i) { 0 -> nextcloud(); 1 -> other("Google Drive", "com.google.android.apps.docs"); else -> other("OneDrive", "com.microsoft.skydrive") }
+            when (i) { 0 -> nextcloud(); 1 -> startActivity(Intent(this, DriveActivity::class.java)); else -> other("OneDrive", "com.microsoft.skydrive") }
             return
         }
         val it = items.getOrNull(i) ?: return

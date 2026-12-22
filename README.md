@@ -13,7 +13,10 @@ Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 
 ## Nuvem
 - Nextcloud: endereço (https), usuário e senha de app. As pastas abrem dentro do Órbita. Não apaga nada no servidor.
-- Google Drive e OneDrive: pelo app oficial; "Pegar arquivos" copia para Downloads/Órbita. Para enviar, marque e toque em Enviar.
+- Google Drive: abre dentro do Órbita (copiar, mover, renomear, apagar para a lixeira). Precisa do cadastro
+  no Google Cloud: API do Drive ativada e cliente OAuth "Android" com o pacote br.com.orbita.app e o SHA-1 da chave.
+  Documentos do Google baixam como PDF e, ao mover para o aparelho, o original fica no Drive.
+- OneDrive: pelo app oficial; "Pegar arquivos" copia para Downloads/Órbita. Para enviar, marque e toque em Enviar.
 
 ## WhatsApp
 - Pasta WhatsApp, menu ⋮, "Buscar no WhatsApp": mostra o WhatsApp do mesmo espaço onde o Órbita está.
