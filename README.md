@@ -12,6 +12,7 @@ Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 - Apagar o app sem marcar "manter os dados", ou limpar os dados dele, APAGA as pastas ocultas.
 
 ## Nuvem
+- No menu ⋮, "Exibir como": Lista, Ícones ou Miniaturas (Nextcloud e Google Drive).
 - Nextcloud: endereço (https), usuário e senha de app. As pastas abrem dentro do Órbita. Não apaga nada no servidor.
 - Google Drive: abre dentro do Órbita (copiar, mover, renomear, apagar para a lixeira). Precisa do cadastro
   no Google Cloud: API do Drive ativada e cliente OAuth "Android" com o pacote br.com.orbita.app e o SHA-1 da chave.

@@ -2,6 +2,7 @@ package br.com.orbita.app
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -12,7 +13,7 @@ import java.net.URLEncoder
 
 /** A API do Google Drive, sem bibliotecas. "Apagar" sempre manda para a lixeira do Drive. */
 class Gdrive(private val web: Web) {
-    class Item(val id: String, val name: String, val mime: String, val size: Long, val parent: String) {
+    class Item(val id: String, val name: String, val mime: String, val size: Long, val parent: String, val thumb: String = "") {
         val folder get() = mime == FOLDER
         /** Documentos do Google não têm bytes próprios: saem como PDF. */
         val google get() = mime.startsWith("application/vnd.google-apps.") && !folder
@@ -27,7 +28,7 @@ class Gdrive(private val web: Web) {
         const val FOLDER = "application/vnd.google-apps.folder"
         private const val API = "https://www.googleapis.com/drive/v3/files"
         private const val UP = "https://www.googleapis.com/upload/drive/v3/files"
-        private const val FIELDS = "id,name,mimeType,size"
+        private const val FIELDS = "id,name,mimeType,size,thumbnailLink"
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
@@ -43,7 +44,7 @@ class Gdrive(private val web: Web) {
         throw IOException(if (a.code == 403 && why?.contains("has not been used") == true) "Falta ativar a API do Drive no cadastro do Google" else "O Google respondeu ${a.code}" + (why?.let { ": $it" } ?: ""))
     }
 
-    private fun item(o: JSONObject, parent: String) = Item(o.getString("id"), o.optString("name", "arquivo"), o.optString("mimeType"), o.optString("size", "0").toLongOrNull() ?: 0, parent)
+    private fun item(o: JSONObject, parent: String) = Item(o.getString("id"), o.optString("name", "arquivo"), o.optString("mimeType"), o.optString("size", "0").toLongOrNull() ?: 0, parent, o.optString("thumbnailLink"))
 
     fun list(parent: String = "root"): List<Item> {
         val out = ArrayList<Item>()
@@ -55,6 +56,14 @@ class Gdrive(private val web: Web) {
             page = o.optString("nextPageToken").let { if (it.isEmpty()) "" else "&pageToken=${enc(it)}" }
         } while (page.isNotEmpty())
         return out
+    }
+
+    /** A miniatura que o próprio Drive gera. O endereço precisa ser do Google, porque leva o token. */
+    fun thumbnail(i: Item): ByteArray? {
+        val host = runCatching { URL(i.thumb).host }.getOrNull() ?: return null
+        if (!i.thumb.startsWith("https://") || !(host.endsWith(".googleusercontent.com") || host.endsWith(".google.com"))) return null
+        val out = ByteArrayOutputStream()
+        return if (web.send("GET", i.thumb, into = out).code in 200..299) out.toByteArray() else null
     }
 
     fun newFolder(name: String, parent: String): String =

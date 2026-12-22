@@ -11,15 +11,12 @@ import android.os.Environment
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
-import android.widget.BaseAdapter
 import android.widget.EditText
-import android.widget.ImageView
+import android.widget.GridView
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -31,7 +28,8 @@ class DriveActivity : Activity() {
     private val trail = arrayListOf(Place("root", "Meu Drive"))
     private val here get() = trail.last()
     private lateinit var title: TextView
-    private lateinit var list: ListView
+    private lateinit var list: GridView
+    private lateinit var vista: Vista
     private lateinit var empty: TextView
     private lateinit var actions: LinearLayout
     private var items: List<Gdrive.Item> = emptyList()
@@ -50,12 +48,13 @@ class DriveActivity : Activity() {
                 setOnClickListener { menu(it) }
             }, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
-        list = ListView(this).apply {
+        list = GridView(this).apply {
             selector = focusable(); setDrawSelectorOnTop(true); selector.alpha = 110
             setOnItemClickListener { _, _, i, _ -> val it = items[i]
                 if (selected.isNotEmpty()) toggle(it) else if (it.folder) { trail.add(Place(it.id, it.name)); load() } else choose(it) }
             setOnItemLongClickListener { _, _, i, _ -> toggle(items[i]); true }
         }
+        vista = Vista(this, list)
         empty = label("", 15f, SOFT).apply { gravity = Gravity.CENTER; setPadding(dp(32), dp(32), dp(32), dp(32)) }
         actions = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(6), dp(8), dp(8)) }
         setContentView(LinearLayout(this).apply {
@@ -73,6 +72,8 @@ class DriveActivity : Activity() {
     }
 
     override fun onResume() { super.onResume(); bar() }
+
+    override fun onDestroy() { super.onDestroy(); vista.close() }
 
     // ---------- conta ----------
     @Suppress("DEPRECATION")
@@ -125,34 +126,17 @@ class DriveActivity : Activity() {
         heading(); bar()
         empty.visibility = View.GONE
         if (items.isEmpty() && !busy) note("Pasta vazia.")
-        list.adapter = object : BaseAdapter() {
-            override fun getCount() = items.size
-            override fun getItem(i: Int) = items[i]
-            override fun getItemId(i: Int) = i.toLong()
-            override fun getView(i: Int, old: View?, p: ViewGroup): View {
-                val it = items[i]
-                return LinearLayout(this@DriveActivity).apply {
-                    gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(6), dp(12), dp(6))
-                    background = focusable(if (it.id in selected) 0xFF3A3115.toInt() else 0, 12)
-                    val ext = File(it.name)
-                    val icon = if (it.folder) R.drawable.t_folder else if (it.google) R.drawable.t_doc else when (kind(ext)) {
-                        Kind.IMAGE -> R.drawable.t_img; Kind.VIDEO -> R.drawable.t_vid; Kind.AUDIO -> R.drawable.t_aud
-                        Kind.DOC -> R.drawable.t_doc; Kind.APK -> R.drawable.t_app; else -> R.drawable.t_file }
-                    addView(ImageView(this@DriveActivity).apply { setImageResource(icon) }, LinearLayout.LayoutParams(dp(48), dp(48)))
-                    addView(LinearLayout(this@DriveActivity).apply {
-                        orientation = LinearLayout.VERTICAL
-                        addView(label(it.name, 15f).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
-                        addView(label(if (it.folder) "Pasta" else if (it.google) "Documento do Google" else Core.size(it.size), 12f, SOFT))
-                    }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
-                }
-            }
-        }
+        vista.show(items.map { i ->
+            val d = drive
+            Vista.Entry(i.id, i.name, if (i.folder) "Pasta" else if (i.google) "Documento do Google" else Core.size(i.size),
+                if (i.google) R.drawable.t_doc else iconFor(i.name, i.folder), if (i.thumb.isEmpty() || d == null) null else { { d.thumbnail(i) } })
+        }) { it in selected }
     }
 
     private fun toggle(it: Gdrive.Item) {
         if (selected.remove(it.id) == null) selected[it.id] = it
         heading(); bar()
-        (list.adapter as? BaseAdapter)?.notifyDataSetChanged()
+        vista.refresh()
     }
 
     private fun choose(it: Gdrive.Item) {
@@ -252,6 +236,7 @@ class DriveActivity : Activity() {
             add("Selecionar tudo") { items.forEach { selected[it.id] = it }; show() }
             add("Atualizar") { load() }
         }
+        vista.menu(m) { show() }
         add("Escolher conta") { chooseAccount() }
         p.show()
     }

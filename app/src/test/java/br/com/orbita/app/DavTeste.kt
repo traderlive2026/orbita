@@ -15,6 +15,8 @@ class DavTeste {
         assertEquals("a%20b%23%3F%25.txt", Dav.encode("a b#?%.txt"))
         assertThrows(Exception::class.java) { Dav("http://x.com", "a", "b") }
         assertEquals("/nuvem/remote.php/webdav/", Dav("https://x.com/nuvem/", "a", "b").root)
+        val n = Dav("https://x.com/nuvem/", "a", "b")
+        assertEquals("/nuvem/index.php/core/preview.png?file=/a%26b.jpg&x=256&y=256&a=1", n.previewPath(n.child(n.root, "a&b.jpg")))
     }
 
     @Test fun servidorDeTeste() {

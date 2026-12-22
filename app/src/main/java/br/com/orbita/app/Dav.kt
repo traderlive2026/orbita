@@ -142,6 +142,16 @@ class Dav(server: String, private val user: String, private val password: String
         return out.sortedWith(compareBy<Item> { !it.folder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
 
+    /** Endereço da miniatura que o Nextcloud gera para um arquivo desta lista. */
+    fun previewPath(path: String) = root.removeSuffix("remote.php/webdav/") + "index.php/core/preview.png?file=/" + path.removePrefix(root) + "&x=256&y=256&a=1"
+    fun preview(path: String): ByteArray {
+        val o = object : ByteArrayOutputStream() {
+            override fun write(b: ByteArray, off: Int, len: Int) { if (size() + len > 4_000_000) throw IOException("Miniatura grande demais"); super.write(b, off, len) }
+        }
+        request("GET", previewPath(path), into = o)
+        return o.toByteArray()
+    }
+
     fun download(path: String, into: OutputStream) { request("GET", path, into = into) }
     fun upload(path: String, from: InputStream, length: Long) {
         // "If-None-Match" impede de escrever por cima de um arquivo que já existe.

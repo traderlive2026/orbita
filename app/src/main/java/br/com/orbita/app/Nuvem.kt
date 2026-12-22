@@ -14,10 +14,9 @@ import android.text.InputType
 import android.util.Base64
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.GridView
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -52,7 +51,8 @@ private object Cofrinho {
 class Nuvem : Activity() {
     private val prefs by lazy { getSharedPreferences("nuvem", MODE_PRIVATE) }
     private lateinit var title: TextView
-    private lateinit var list: ListView
+    private lateinit var list: GridView
+    private lateinit var vista: Vista
     private var dav: Dav? = null
     private var path: String? = null          // null = tela com as nuvens
     private var items: List<Dav.Item> = emptyList()
@@ -72,7 +72,8 @@ class Nuvem : Activity() {
                 setOnClickListener { menu(it) }
             }, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
-        list = ListView(this).apply { selector = focusable(); setOnItemClickListener { _, _, i, _ -> tap(i) } }
+        list = GridView(this).apply { selector = focusable(); setDrawSelectorOnTop(true); selector.alpha = 110; setOnItemClickListener { _, _, i, _ -> tap(i) } }
+        vista = Vista(this, list)
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(BG)
             @Suppress("DEPRECATION")
@@ -83,11 +84,12 @@ class Nuvem : Activity() {
         home()
     }
 
-    private fun rows(l: List<String>) { list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, l); list.requestFocus() }
+    override fun onDestroy() { super.onDestroy(); vista.close() }
 
     private fun home() {
         path = null; trail.clear(); title.text = "Nuvem"
-        rows(listOf("Nextcloud", "Google Drive", "OneDrive (Microsoft)"))
+        vista.plain(listOf("Nextcloud", "Google Drive", "OneDrive (Microsoft)").map { Vista.Entry(it, it, "", R.drawable.t_cloud) })
+        list.requestFocus()
     }
 
     private fun tap(i: Int) {
@@ -211,7 +213,12 @@ class Nuvem : Activity() {
     private fun show() {
         val p = path!!
         title.text = if (p == dav!!.root) "Nextcloud" else Uri.decode(p.trimEnd('/').substringAfterLast('/'))
-        rows(items.map { if (it.folder) "📁  ${it.name}" else "${it.name}\n${Core.size(it.size)}" })
+        val d = dav!!
+        vista.show(items.map { i ->
+            val picture = !i.folder && kind(File(i.name)).let { k -> k == Kind.IMAGE || k == Kind.VIDEO }
+            Vista.Entry(d.root + "|" + i.path + "|" + i.size, i.name, if (i.folder) "Pasta" else Core.size(i.size), iconFor(i.name, i.folder), if (picture) { { d.preview(i.path) } } else null)
+        })
+        list.requestFocus()
     }
 
     private fun download(item: Dav.Item) = work("Baixando", "Salvo em Downloads/Órbita") {
@@ -254,6 +261,7 @@ class Nuvem : Activity() {
                 }.setNegativeButton("Cancelar", null).show()
             }
             add("Atualizar") { load(here) }
+            vista.menu(m) { show() }
         }
         if (prefs.contains("senha")) add("Sair do Nextcloud") { prefs.edit().clear().apply(); dav = null; home() }
         if (m.size() == 0) add("Entrar no Nextcloud") { login() }
