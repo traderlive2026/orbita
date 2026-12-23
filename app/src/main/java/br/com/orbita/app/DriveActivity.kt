@@ -62,6 +62,7 @@ class DriveActivity : Activity() {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(BG)
             @Suppress("DEPRECATION")
             setOnApplyWindowInsetsListener { v, i -> v.setPadding(i.systemWindowInsetLeft, i.systemWindowInsetTop, i.systemWindowInsetRight, i.systemWindowInsetBottom); i }
+            if (isTv()) { setOnApplyWindowInsetsListener(null); margin(this) }
             addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, dp(60)))
             addView(empty, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))

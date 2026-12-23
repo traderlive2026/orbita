@@ -17,6 +17,17 @@ const val GOLD = 0xFFCDBB8A.toInt()
 fun View.dp(v: Int) = (v * resources.displayMetrics.density + .5f).toInt()
 fun Activity.dp(v: Int) = (v * resources.displayMetrics.density + .5f).toInt()
 
+fun android.content.Context.isTv() = packageManager.hasSystemFeature("android.software.leanback") ||
+    packageManager.hasSystemFeature("amazon.hardware.fire_tv")
+
+/** Muitas TVs cortam as bordas da imagem: deixa uma margem, que a pessoa pode ajustar no menu. */
+fun Activity.margin(v: View) {
+    if (!isTv()) return
+    val pct = getSharedPreferences("tela", 0).getInt("margem", 5)
+    val m = resources.displayMetrics
+    v.setPadding(m.widthPixels * pct / 100, m.heightPixels * pct / 100, m.widthPixels * pct / 100, m.heightPixels * pct / 100)
+}
+
 fun Activity.label(text: CharSequence, size: Float, color: Int = TEXT) = TextView(this).apply { this.text = text; textSize = size; setTextColor(color) }
 
 /** Fundo com destaque dourado quando o controle remoto para em cima ou o dedo toca. */

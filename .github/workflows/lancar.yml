@@ -25,7 +25,8 @@ jobs:
           if [ -z "$KEYSTORE" ] || [ -z "$ORBITA_SENHA" ]; then echo "::warning::Faltam os segredos; nada foi publicado."; exit 0; fi
           if gh release view "v$V" >/dev/null 2>&1; then echo "A v$V já foi publicada."; exit 0; fi
           printf %s "$KEYSTORE" | base64 -d > "$ORBITA_KEYSTORE"
-          ./gradlew testDebugUnitTest assembleRelease -Prepo="$GITHUB_REPOSITORY"
+          ./gradlew testMobileDebugUnitTest assembleRelease -Prepo="$GITHUB_REPOSITORY"
           rm "$ORBITA_KEYSTORE"
-          cp app/build/outputs/apk/release/app-release.apk "Orbita-$V.apk"
-          gh release create "v$V" --target "$GITHUB_SHA" --title "Órbita $V" --generate-notes "Orbita-$V.apk"
+          cp app/build/outputs/apk/mobile/release/app-mobile-release.apk "Orbita-$V.apk"
+          cp app/build/outputs/apk/tv/release/app-tv-release.apk "Orbita-TV-$V.apk"
+          gh release create "v$V" --target "$GITHUB_SHA" --title "Órbita $V" --generate-notes "Orbita-$V.apk" "Orbita-TV-$V.apk"

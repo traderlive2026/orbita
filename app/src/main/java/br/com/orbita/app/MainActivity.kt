@@ -106,9 +106,10 @@ class MainActivity : Activity() {
             addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, dp(60)))
             addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            if (isTv()) { setOnApplyWindowInsetsListener(null); margin(this) }
         })
         pinch.isQuickScaleEnabled = false
-        Updater.clean(this)
+        Updater.clean(this); Updater.onTv = isTv()
         stack.add(Screen("Órbita", kindOf = "home"))
         render()
         if (!access()) askAccess() else openVolume(intent)
@@ -159,14 +160,30 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun screenMargin() {
+        val values = intArrayOf(0, 3, 5, 7, 10)
+        AlertDialog.Builder(this).setTitle("Margem da tela")
+            .setItems(arrayOf("Sem margem", "Pequena", "Normal", "Grande", "Muito grande")) { _, i ->
+                getSharedPreferences("tela", 0).edit().putInt("margem", values[i]).apply(); recreate()
+            }.show()
+    }
+
     // ---------- permissão ----------
-    private fun access(): Boolean = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+    private fun access(): Boolean = if (Build.VERSION.SDK_INT >= 30 && !BuildConfig.TV) Environment.isExternalStorageManager()
         else checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
     private fun askAccess() {
+        // O pacote comum instalado numa TV troca para o de TV, onde a permissão fica gravada.
+        if (!BuildConfig.TV && Build.VERSION.SDK_INT >= 30 && isTv()) {
+            confirm("Versão para TV", "Nesta TV a permissão só fica gravada na versão do Órbita para TV. Instalar agora?", "Instalar") {
+                toast("Baixando a versão para TV…")
+                Updater.tv { r -> if (r == null) toast("Não consegui baixar. Verifique a internet.") else Updater.install(this, r) { m -> if (m.isNotEmpty()) toast(m) } }
+            }
+            return
+        }
         AlertDialog.Builder(this).setTitle("Acesso aos arquivos").setMessage("Para mostrar e organizar seus arquivos, o Órbita precisa da sua permissão.")
             .setPositiveButton("Permitir") { _, _ ->
-                if (Build.VERSION.SDK_INT >= 30) {
+                if (Build.VERSION.SDK_INT >= 30 && !BuildConfig.TV) {
                     runCatching { startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))) }
                         .recoverCatching { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
                         .onFailure { toast("Abra Ajustes, Apps, Órbita, Permissões") }
@@ -707,6 +724,7 @@ class MainActivity : Activity() {
         val s = screen; val p = PopupMenu(this, at); val m = p.menu
         fun add(t: String, run: () -> Unit) = m.add(t).setOnMenuItemClickListener { run(); true }
         if (!access()) add("Permitir acesso") { askAccess() }
+        if (isTv()) add("Ajustar tela") { screenMargin() }
         if (s.dir != null) {
             add("Nova pasta") { ask("Nova pasta", "Nova pasta") { n -> if (!File(s.dir, n).mkdir()) toast("Não deu para criar"); render() } }
             add("Selecionar tudo") { selected.addAll(files); render() }
