@@ -14,6 +14,8 @@ Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 ## Pendrive e cartão SD
 - Aparecem na tela inicial quando conectados. Dá para copiar, mover e ocultar (Reservado).
 
+- Menu ⋮, "Abrir ao conectar pendrive/SD": pede "Sobrepor a outros apps" (no HyperOS, também início automático).
+
 ## Nuvem
 - Várias contas de Google Drive (as do aparelho), Nextcloud e TrueNAS/WebDAV. Sair: menu ⋮.
 - TrueNAS: pelo app WebDAV, com HTTPS. Certificado próprio pede confirmação e fica fixado. SMB não é suportado.

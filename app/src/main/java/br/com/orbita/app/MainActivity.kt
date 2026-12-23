@@ -111,7 +111,7 @@ class MainActivity : Activity() {
         Updater.clean(this)
         stack.add(Screen("Órbita", kindOf = "home"))
         render()
-        if (!access()) askAccess()
+        if (!access()) askAccess() else openVolume(intent)
     }
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
@@ -123,6 +123,36 @@ class MainActivity : Activity() {
             val c = MotionEvent.obtain(e); c.action = MotionEvent.ACTION_CANCEL; super.dispatchTouchEvent(c); c.recycle()
         }
         return if (pinching) true else super.dispatchTouchEvent(e)
+    }
+
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); openVolume(i) }
+
+    /** Só abre um caminho que seja mesmo de um pendrive ou cartão conectado. */
+    private fun openVolume(i: Intent) {
+        val path = i.getStringExtra("volume") ?: return
+        i.removeExtra("volume")
+        if (busy || screen.secret) return
+        val (name, dir) = removable().firstOrNull { it.second.path == path } ?: return
+        while (stack.size > 1) stack.removeAt(stack.size - 1)
+        grid = null; folder(dir, name)
+    }
+
+    private val connected by lazy { android.content.ComponentName(this, Conectado::class.java) }
+    private fun autoOpen() = packageManager.getComponentEnabledSetting(connected) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED &&
+        (Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this))
+    private fun setAutoOpen(on: Boolean) = packageManager.setComponentEnabledSetting(connected,
+        if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+
+    private fun toggleAutoOpen() {
+        if (autoOpen()) { setAutoOpen(false); return toast("Não vai mais abrir sozinho") }
+        setAutoOpen(true)
+        if (Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this)) return toast("Pronto: conecte o pendrive ou cartão")
+        val xiaomi = listOf("xiaomi", "redmi", "poco").any { it == Build.MANUFACTURER.lowercase() || it == Build.BRAND.lowercase() }
+        confirm("Uma permissão", "Para o Órbita abrir sozinho, ligue \"Sobrepor a outros apps\" para ele." +
+            if (xiaomi) "\n\nNo HyperOS, ligue também \"Início automático\" e \"Exibir janelas pop-up em segundo plano\", nos detalhes do app." else "", "Abrir ajustes") {
+            runCatching { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
+                .onFailure { toast("Este aparelho não tem essa permissão nos ajustes") }
+        }
     }
 
     // ---------- permissão ----------
@@ -678,6 +708,7 @@ class MainActivity : Activity() {
         } else {
             add(if (prefs.getBoolean("ocultos", false)) "Esconder arquivos com ponto" else "Ver arquivos com ponto") {
                 prefs.edit().putBoolean("ocultos", !prefs.getBoolean("ocultos", false)).apply(); render() }
+            add(if (autoOpen()) "Não abrir ao conectar pendrive" else "Abrir ao conectar pendrive/SD") { toggleAutoOpen() }
             add("Procurar atualização") { update() }
         }
         add("Atualizar tela") { render() }
