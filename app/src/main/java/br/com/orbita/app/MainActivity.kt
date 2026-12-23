@@ -146,6 +146,7 @@ class MainActivity : Activity() {
     /** Saiu do app: o cofre fecha na hora. */
     override fun onStop() {
         super.onStop()
+        unregisterReceiver(volumes)
         if (!isChangingConfigurations) lock()
     }
     private fun lock() {
@@ -330,7 +331,10 @@ class MainActivity : Activity() {
             Tile("Aplicativos", " ", R.drawable.t_app) { go(Screen("Aplicativos", kindOf = "apps")) },
             Tile("Novos arquivos", " ", R.drawable.t_new) { go(Screen("Novos arquivos") { Data.all(this, null, 200) }) },
             Tile("Nuvem", "Drive, OneDrive…", R.drawable.t_cloud) { startActivity(Intent(this, Nuvem::class.java)) },
-            Tile("Cometa", "Enviar e receber", R.drawable.t_cometa) { cometa() })
+            Tile("Cometa", "Enviar e receber", R.drawable.t_cometa) { cometa() }) +
+            removable().map { (name, dir) ->
+                Tile(name, "${Core.size(dir.usableSpace)} livres", R.drawable.t_usb) { folder(dir, name) }
+            }
         val g = tiles(list, used); body.removeAllViews(); body.addView(g); g.requestFocus()
         val my = seq
         small.execute {
@@ -346,6 +350,28 @@ class MainActivity : Activity() {
                 (g.adapter as BaseAdapter).notifyDataSetChanged()
             }
         }
+    }
+
+    /** Pendrives e cartões SD que estão conectados agora. */
+    private fun removable(): List<Pair<String, File>> {
+        val manager = getSystemService(android.os.storage.StorageManager::class.java)
+        val old by lazy { getExternalFilesDirs(null).filterNotNull() }
+        return manager.storageVolumes.filter { it.isRemovable && it.state.startsWith(Environment.MEDIA_MOUNTED) }.mapNotNull { v ->
+            val dir = if (Build.VERSION.SDK_INT >= 30) v.directory
+                else old.firstOrNull { manager.getStorageVolume(it)?.uuid == v.uuid }?.path?.substringBefore("/Android/")?.let { File(it) }
+            dir?.let { v.getDescription(this) to it }
+        }
+    }
+
+    /** Avisa quando colocam ou tiram um pendrive, só enquanto o app está na tela. */
+    private val volumes = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: Intent) { if (stack.isNotEmpty() && screen.kindOf == "home") render() }
+    }
+    override fun onStart() {
+        super.onStart()
+        val f = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED); addAction(Intent.ACTION_MEDIA_UNMOUNTED); addAction(Intent.ACTION_MEDIA_EJECT); addDataScheme("file") }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(volumes, f, RECEIVER_NOT_EXPORTED) else registerReceiver(volumes, f)
     }
 
     private fun cometa() {

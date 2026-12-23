@@ -11,6 +11,9 @@ Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 - Tirar de lá: marque e toque em Mostrar.
 - Apagar o app sem marcar "manter os dados", ou limpar os dados dele, APAGA as pastas ocultas.
 
+## Pendrive e cartão SD
+- Aparecem na tela inicial quando conectados. Dá para copiar, mover e ocultar (Reservado).
+
 ## Nuvem
 - Várias contas de Google Drive (as do aparelho), Nextcloud e TrueNAS/WebDAV. Sair: menu ⋮.
 - TrueNAS: pelo app WebDAV, com HTTPS. Certificado próprio pede confirmação e fica fixado. SMB não é suportado.
