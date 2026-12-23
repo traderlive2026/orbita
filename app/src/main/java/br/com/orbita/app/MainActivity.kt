@@ -376,7 +376,14 @@ class MainActivity : Activity() {
 
     private fun cometa() {
         val i = packageManager.getLaunchIntentForPackage(COMETA) ?: packageManager.getLeanbackLaunchIntentForPackage(COMETA)
-        if (i != null) startActivity(i) else toast("O Cometa não está instalado neste aparelho")
+        if (i != null) startActivity(i)
+        else confirm("Você ainda não tem o Cometa", "Deseja instalar a versão mais nova?", "Instalar") {
+            toast("Procurando o Cometa…")
+            Updater.latest("traderlive2026/cometa", "Cometa", COMETA) { r ->
+                if (r == null) toast("Não consegui baixar. Verifique a internet.")
+                else { toast("Baixando o Cometa ${r.version}…"); Updater.install(this, r) { m -> if (m.isNotEmpty()) toast(m) } }
+            }
+        }
     }
 
     // ---------- lista de arquivos ----------

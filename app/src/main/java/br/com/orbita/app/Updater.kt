@@ -17,7 +17,7 @@ import java.net.URL
  */
 object Updater {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
-    class Release(val version: String, val url: String)
+    class Release(val version: String, val url: String, val pkg: String = "br.com.orbita.app", val name: String = "Orbita")
     private var failed: ((String) -> Unit)? = null
 
     fun newer(a: String, b: String): Boolean {
@@ -48,9 +48,22 @@ object Updater {
             main.post { result(r, v != null) }
         }.start()
     }
+    /** A versão mais nova de outro app nosso (o Cometa), para instalar pelo Órbita. */
+    fun latest(repo: String, name: String, pkg: String, result: (Release?) -> Unit) {
+        Thread {
+            val base = "https://github.com/$repo/releases"
+            val v = runCatching {
+                val h = URL("$base/latest").openConnection() as HttpURLConnection
+                h.requestMethod = "HEAD"; h.instanceFollowRedirects = false; h.useCaches = false; h.connectTimeout = 8000; h.readTimeout = 15000
+                try { h.responseCode; h.getHeaderField("Location")?.substringAfterLast("/tag/v", "")?.takeIf { VERSION.matches(it) } } finally { h.disconnect() }
+            }.getOrNull()
+            val r = v?.let { Release(it, "$base/download/v$it/$name-$it.apk", pkg, name) }
+            main.post { result(r) }
+        }.start()
+    }
     private val VERSION = Regex("\\d+(\\.\\d+){1,2}")
 
-    private const val APK = "Orbita-atualizacao.apk"
+    private fun file(r: Release) = "${r.name}-atualizacao.apk"
     private var last: Release? = null
     private fun classic() = Build.VERSION.SDK_INT >= 29 &&
         listOf("xiaomi", "redmi", "poco").any { it == Build.MANUFACTURER.lowercase() || it == Build.BRAND.lowercase() }
@@ -58,7 +71,7 @@ object Updater {
     /** Apaga o pacote da atualização anterior. */
     fun clean(c: Context) {
         if (Build.VERSION.SDK_INT >= 29) runCatching {
-            c.contentResolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "_display_name LIKE 'Orbita-atualizacao%'", null)
+            c.contentResolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "_display_name LIKE 'Orbita-atualizacao%' OR _display_name LIKE 'Cometa-atualizacao%'", null)
         }
     }
 
@@ -73,7 +86,7 @@ object Updater {
                 clean(app)
                 val q = app.contentResolver; val type = "application/vnd.android.package-archive"
                 val u = q.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, APK); put(MediaStore.MediaColumns.MIME_TYPE, type); put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, file(r)); put(MediaStore.MediaColumns.MIME_TYPE, type); put(MediaStore.MediaColumns.IS_PENDING, 1)
                 })!!
                 val web = open(r.url)
                 val n = q.openOutputStream(u)!!.use { o -> web.inputStream.use { it.copyTo(o, 1 shl 16) } }
@@ -86,7 +99,7 @@ object Updater {
                 main.post {
                     runCatching { app.startActivity(i) }
                         .onSuccess { failed?.invoke(""); failed = null }
-                        .onFailure { report("Abra o arquivo $APK na pasta Downloads.") }
+                        .onFailure { report("Abra o arquivo ${file(r)} na pasta Downloads.") }
                 }
             } catch (e: Exception) { report("Verifique a internet e tente de novo.") }
         }.start()
@@ -106,8 +119,8 @@ object Updater {
                 val web = open(r.url); val size = web.contentLengthLong
                 val pi = app.packageManager.packageInstaller
                 val p = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-                    setAppPackageName(app.packageName); if (size > 0) setSize(size)
-                    if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                    setAppPackageName(r.pkg); if (size > 0) setSize(size)
+                    if (Build.VERSION.SDK_INT >= 31 && r.pkg == app.packageName) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
                 }
                 val id = pi.createSession(p)
                 pi.openSession(id).use { s ->
