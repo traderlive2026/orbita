@@ -87,7 +87,7 @@ class MainActivity : Activity() {
         super.onCreate(b)
         title = label("", 20f, GOLD).apply { setTypeface(typeface, android.graphics.Typeface.BOLD); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }
         val bar = LinearLayout(this).apply {
-            setBackgroundColor(BAR); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(6), 0)
+            setBackgroundColor(BAR); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), 0, dp(6), 0)
             addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(label("⋮", 26f).apply {
                 gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(); contentDescription = "Menu"
@@ -95,7 +95,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
         // Controle remoto não faz pinça: na TV, segurar OK no nome de cima abre o cofre.
-        title.isFocusable = true; title.background = focusable(); title.setOnLongClickListener { openSecret(); true }
+        title.isFocusable = true; title.background = focusable(); title.setPadding(dp(8), dp(8), dp(8), dp(8)); title.setOnLongClickListener { openSecret(); true }
         body = FrameLayout(this)
         actions = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(6), dp(8), dp(8)); visibility = View.GONE }
         setContentView(LinearLayout(this).apply {
@@ -401,7 +401,7 @@ class MainActivity : Activity() {
             val byKind = Data.all(this, null).groupBy { kind(it) }
             fun info(l: List<File>?) = if (l == null) "0" else "${Core.size(l.sumOf { it.length() })} (${l.size})"
             val d = Data.downloads().listFiles()?.filter { !it.name.startsWith(".") }
-            val infos = mapOf(1 to (d?.let { "${it.size} itens" } ?: " "), 3 to info(byKind[Kind.IMAGE]), 4 to info(byKind[Kind.AUDIO]),
+            val infos = mapOf(1 to (d?.let { "${it.size} ${if (it.size == 1) "item" else "itens"}" } ?: " "), 3 to info(byKind[Kind.IMAGE]), 4 to info(byKind[Kind.AUDIO]),
                 5 to info(byKind[Kind.VIDEO]), 6 to info(byKind[Kind.DOC]))
             val n = launchable().size
             main.post {
