@@ -439,7 +439,8 @@ class MainActivity : Activity() {
         if (i != null) startActivity(i)
         else confirm("Você ainda não tem o Cometa", "Deseja instalar a versão mais nova?", "Instalar") {
             toast("Procurando o Cometa…")
-            Updater.latest("traderlive2026/cometa", "Cometa", COMETA) { r ->
+            // Na TV vai o pacote próprio de TV do Cometa.
+            Updater.latest("traderlive2026/cometa", if (isTv() && Build.VERSION.SDK_INT >= 30) "Cometa-TV" else "Cometa", COMETA) { r ->
                 if (r == null) toast("Não consegui baixar. Verifique a internet.")
                 else { toast("Baixando o Cometa ${r.version}…"); Updater.install(this, r) { m -> if (m.isNotEmpty()) toast(m) } }
             }
