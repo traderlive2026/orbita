@@ -1,0 +1,30 @@
+android 11
+Performing Streamed Install
+Success
+OK   pacote comum oferece a versao de TV
+OK   pacote de TV instala por cima do comum
+OK   mira o Android 10
+OK   permissao ainda nao dada
+OK   apareceu Permitir
+OK   controle remoto alcança Permitir
+OK   apareceu .*permission_allow_button|Allow
+OK   controle remoto alcança .*permission_allow_button|Allow
+OK   permissao dada
+OK   apareceu Downloads
+OK   controle remoto alcança Downloads
+OK   arquivo de outro app aparece em Downloads
+OK   apareceu Imagens
+OK   controle remoto alcança Imagens
+OK   apareceu Menu
+OK   controle remoto alcança Menu
+OK   apareceu Ajustar tela
+OK   controle remoto alcança Ajustar tela
+OK   apareceu Grande
+OK   controle remoto alcança Grande
+OK   abre de novo sem pedir nada (1)
+OK   abre de novo sem pedir nada (2)
+OK   abre de novo sem pedir nada (3)
+OK   continua liberado depois de reiniciar
+OK   sem queda
+
+FALHAS: nenhuma
