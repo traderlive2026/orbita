@@ -16,7 +16,7 @@ def find(pat, wait=20):
     while True:
         for m in re.finditer(r'<node [^>]*>', dump()):
             n=m.group(0)
-            if any(re.search(k+'="'+pat+'"', n, re.I) for k in ('text','content-desc','resource-id')):
+            if any(re.search(k+'="(?:'+pat+')"', n, re.I) for k in ('text','content-desc','resource-id')):
                 b=list(map(int,re.findall(r'\d+', re.search(r'bounds="([^"]+)"',n).group(1))))
                 return ((b[0]+b[2])//2, (b[1]+b[3])//2, n)
         if time.time()>end: return None
@@ -51,7 +51,7 @@ log('android', sh('shell','getprop','ro.build.version.release').strip())
 sh('shell','mkdir','-p','/sdcard/Download')
 open('/tmp/a.txt','w').write('oi'); sh('push','/tmp/a.txt','/sdcard/Download/do-computador.txt')
 log(sh('install', mobile).strip()); open_app(); shot('01-pacote-comum')
-tap('Permitir'); check('pacote comum oferece a versao de TV', find('Versão para TV') is not None); shot('02-oferece-tv')
+check('pacote comum oferece a versao de TV', find('Versão para TV') is not None); shot('02-oferece-tv')
 sh('shell','am','force-stop',P)
 r=sh('install','-r',tv).strip(); check('pacote de TV instala por cima do comum', 'Success' in r)
 check('mira o Android 10', 'targetSdk=29' in sh('shell','dumpsys','package',P))
