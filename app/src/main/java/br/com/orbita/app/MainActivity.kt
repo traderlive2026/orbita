@@ -138,7 +138,7 @@ class MainActivity : Activity() {
     }
 
     private val connected by lazy { android.content.ComponentName(this, Conectado::class.java) }
-    private fun autoOpen() = packageManager.getComponentEnabledSetting(connected) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED &&
+    private fun autoOpen() = packageManager.getComponentEnabledSetting(connected) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
         (Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this))
     private fun setAutoOpen(on: Boolean) = packageManager.setComponentEnabledSetting(connected,
         if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
@@ -147,6 +147,10 @@ class MainActivity : Activity() {
         if (autoOpen()) { setAutoOpen(false); return toast("Não vai mais abrir sozinho") }
         setAutoOpen(true)
         if (Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this)) return toast("Pronto: conecte o pendrive ou cartão")
+        askOverlay()
+    }
+
+    private fun askOverlay() {
         val xiaomi = listOf("xiaomi", "redmi", "poco").any { it == Build.MANUFACTURER.lowercase() || it == Build.BRAND.lowercase() }
         confirm("Uma permissão", "Para o Órbita abrir sozinho, ligue \"Sobrepor a outros apps\" para ele." +
             if (xiaomi) "\n\nNo HyperOS, ligue também \"Início automático\" e \"Exibir janelas pop-up em segundo plano\", nos detalhes do app." else "", "Abrir ajustes") {
@@ -171,7 +175,16 @@ class MainActivity : Activity() {
     }
     override fun onRequestPermissionsResult(r: Int, p: Array<out String>, g: IntArray) { render() }
 
-    override fun onResume() { super.onResume(); if (stack.isNotEmpty()) render() }
+    override fun onResume() {
+        super.onResume()
+        if (stack.isNotEmpty()) render()
+        // Abrir ao conectar já vem ligado; a permissão que falta é pedida uma única vez.
+        if (access() && Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(this) && !prefs.getBoolean("pediu_abrir", false) &&
+            packageManager.getComponentEnabledSetting(connected) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+            prefs.edit().putBoolean("pediu_abrir", true).apply()
+            askOverlay()
+        }
+    }
 
     /** Saiu do app: o cofre fecha na hora. */
     override fun onStop() {
