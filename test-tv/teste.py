@@ -28,7 +28,7 @@ def focused(pat):
     if not f: return False
     # O foco pode estar na linha em volta do texto (menus e perguntas do Android).
     for n in re.findall(r'<node [^>]*>', dump()):
-        if 'focused="true"' in n:
+        if 'focused="true"' in n or 'selected="true"' in n:
             b=list(map(int,re.findall(r'\d+', re.search(r'bounds="([^"]+)"',n).group(1))))
             if b[0]<=f[0]<=b[2] and b[1]<=f[1]<=b[3] and (b[3]-b[1])<300: return True
     return False
