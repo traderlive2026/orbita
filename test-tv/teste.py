@@ -24,7 +24,14 @@ def find(pat, wait=20):
 # Só o controle remoto, como numa TV de verdade: anda até o botão e aperta OK.
 def key(k): sh('shell','input','keyevent',k); time.sleep(.6)
 def focused(pat):
-    f=find(pat,1); return bool(f and 'focused="true"' in f[2])
+    f=find(pat,1)
+    if not f: return False
+    # O foco pode estar na linha em volta do texto (menus e perguntas do Android).
+    for n in re.findall(r'<node [^>]*>', dump()):
+        if 'focused="true"' in n:
+            b=list(map(int,re.findall(r'\d+', re.search(r'bounds="([^"]+)"',n).group(1))))
+            if b[0]<=f[0]<=b[2] and b[1]<=f[1]<=b[3] and (b[3]-b[1])<300: return True
+    return False
 def walk(pat):
     for k in ['']+['DPAD_DOWN']*4+['DPAD_RIGHT']*2+['DPAD_LEFT']*2+['DPAD_UP']*6+['DPAD_RIGHT']*2+['DPAD_DOWN','DPAD_LEFT','DPAD_DOWN','DPAD_LEFT','DPAD_DOWN','DPAD_RIGHT']:
         if k: key('KEYCODE_'+k)
