@@ -87,7 +87,7 @@ class MainActivity : Activity() {
         super.onCreate(b)
         title = label("", 20f, GOLD).apply { setTypeface(typeface, android.graphics.Typeface.BOLD); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }
         val bar = LinearLayout(this).apply {
-            setBackgroundColor(BAR); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(6), 0)
+            setBackgroundColor(BAR); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), 0, dp(6), 0)
             addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(label("⋮", 26f).apply {
                 gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(); contentDescription = "Menu"
@@ -95,7 +95,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
         // Controle remoto não faz pinça: na TV, segurar OK no nome de cima abre o cofre.
-        title.isFocusable = true; title.background = focusable(); title.setOnLongClickListener { openSecret(); true }
+        title.isFocusable = true; title.background = focusable(); title.setPadding(dp(8), dp(8), dp(8), dp(8)); title.setOnLongClickListener { openSecret(); true }
         body = FrameLayout(this)
         actions = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(6), dp(8), dp(8)); visibility = View.GONE }
         setContentView(LinearLayout(this).apply {
@@ -196,7 +196,7 @@ class MainActivity : Activity() {
         super.onResume()
         if (stack.isNotEmpty()) render()
         // Abrir ao conectar já vem ligado; a permissão que falta é pedida uma única vez.
-        if (access() && Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(this) && !prefs.getBoolean("pediu_abrir", false) &&
+        if (!isTv() && access() && Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(this) && !prefs.getBoolean("pediu_abrir", false) &&
             packageManager.getComponentEnabledSetting(connected) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
             prefs.edit().putBoolean("pediu_abrir", true).apply()
             askOverlay()
@@ -401,7 +401,7 @@ class MainActivity : Activity() {
             val byKind = Data.all(this, null).groupBy { kind(it) }
             fun info(l: List<File>?) = if (l == null) "0" else "${Core.size(l.sumOf { it.length() })} (${l.size})"
             val d = Data.downloads().listFiles()?.filter { !it.name.startsWith(".") }
-            val infos = mapOf(1 to (d?.let { "${it.size} itens" } ?: " "), 3 to info(byKind[Kind.IMAGE]), 4 to info(byKind[Kind.AUDIO]),
+            val infos = mapOf(1 to (d?.let { "${it.size} ${if (it.size == 1) "item" else "itens"}" } ?: " "), 3 to info(byKind[Kind.IMAGE]), 4 to info(byKind[Kind.AUDIO]),
                 5 to info(byKind[Kind.VIDEO]), 6 to info(byKind[Kind.DOC]))
             val n = launchable().size
             main.post {
@@ -439,7 +439,8 @@ class MainActivity : Activity() {
         if (i != null) startActivity(i)
         else confirm("Você ainda não tem o Cometa", "Deseja instalar a versão mais nova?", "Instalar") {
             toast("Procurando o Cometa…")
-            Updater.latest("traderlive2026/cometa", "Cometa", COMETA) { r ->
+            // Na TV vai o pacote próprio de TV do Cometa.
+            Updater.latest("traderlive2026/cometa", if (isTv() && Build.VERSION.SDK_INT >= 30) "Cometa-TV" else "Cometa", COMETA) { r ->
                 if (r == null) toast("Não consegui baixar. Verifique a internet.")
                 else { toast("Baixando o Cometa ${r.version}…"); Updater.install(this, r) { m -> if (m.isNotEmpty()) toast(m) } }
             }

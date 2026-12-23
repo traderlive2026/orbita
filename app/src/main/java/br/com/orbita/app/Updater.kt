@@ -78,7 +78,7 @@ object Updater {
     /** Apaga o pacote da atualização anterior. */
     fun clean(c: Context) {
         if (Build.VERSION.SDK_INT >= 29) runCatching {
-            c.contentResolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "_display_name LIKE 'Orbita-atualizacao%' OR _display_name LIKE 'Cometa-atualizacao%'", null)
+            c.contentResolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "_display_name LIKE 'Orbita-atualizacao%' OR _display_name LIKE 'Cometa-atualizacao%' OR _display_name LIKE 'Cometa-TV-atualizacao%'", null)
         }
     }
 
