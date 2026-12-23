@@ -33,7 +33,7 @@ def focused(pat):
             if b[0]<=f[0]<=b[2] and b[1]<=f[1]<=b[3] and (b[3]-b[1])<300: return True
     return False
 def walk(pat):
-    for k in ['']+['DPAD_DOWN']*4+['DPAD_RIGHT']*2+['DPAD_LEFT']*2+['DPAD_UP']*6+['DPAD_RIGHT']*2+['DPAD_DOWN','DPAD_LEFT','DPAD_DOWN','DPAD_LEFT','DPAD_DOWN','DPAD_RIGHT']:
+    for k in ['','DPAD_DOWN','DPAD_UP']+['DPAD_UP']*3+['DPAD_LEFT']*6+(['DPAD_RIGHT']*6+['DPAD_DOWN']+['DPAD_LEFT']*6+['DPAD_DOWN'])*2+['DPAD_UP']*6+['DPAD_RIGHT']*7:
         if k: key('KEYCODE_'+k)
         if focused(pat): return True
     return False

@@ -196,7 +196,7 @@ class MainActivity : Activity() {
         super.onResume()
         if (stack.isNotEmpty()) render()
         // Abrir ao conectar já vem ligado; a permissão que falta é pedida uma única vez.
-        if (access() && Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(this) && !prefs.getBoolean("pediu_abrir", false) &&
+        if (!isTv() && access() && Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(this) && !prefs.getBoolean("pediu_abrir", false) &&
             packageManager.getComponentEnabledSetting(connected) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
             prefs.edit().putBoolean("pediu_abrir", true).apply()
             askOverlay()
