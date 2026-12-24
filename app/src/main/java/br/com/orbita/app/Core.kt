@@ -7,8 +7,80 @@ import java.security.SecureRandom
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
+enum class Kind { FOLDER, IMAGE, VIDEO, AUDIO, DOC, APK, OTHER }
+
+fun kindOf(name: String): Kind = when (name.substringAfterLast('.', "").lowercase()) {
+    "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp" -> Kind.IMAGE
+    "mp4", "mkv", "webm", "3gp", "avi", "mov", "ts", "m4v" -> Kind.VIDEO
+    "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac", "amr" -> Kind.AUDIO
+    "pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "csv", "epub" -> Kind.DOC
+    "apk", "apks", "xapk" -> Kind.APK
+    else -> Kind.OTHER
+}
+
+fun kind(f: File): Kind = if (f is Entry) f.type else if (f.isDirectory) Kind.FOLDER else kindOf(f.name)
+
+/**
+ * Um arquivo com tudo o que a lista mostra (pasta ou não, tamanho, data) já lido do disco, numa consulta só.
+ * Ordenar e desenhar a lista não voltam mais ao disco: era isso que deixava as pastas lentas, sobretudo no pendrive.
+ * Serve para mostrar; quem copia, move ou apaga usa um File comum, que consulta o disco na hora.
+ */
+class Entry(path: String, private val folder: Boolean, private val bytes: Long, private val time: Long) : File(path) {
+    private val short = path.substringAfterLast(separatorChar)
+    val type: Kind = if (folder) Kind.FOLDER else kindOf(short)
+    override fun getName() = short
+    override fun isDirectory() = folder
+    override fun isFile() = !folder
+    override fun length() = bytes
+    override fun lastModified() = time
+    fun plain() = File(path)
+}
+
 /** Operações de arquivo sem nada de Android, para poder testar no computador. */
 object Core {
+    fun entry(path: String): Entry = try {
+        val a = java.nio.file.Files.readAttributes(java.nio.file.Paths.get(path), java.nio.file.attribute.BasicFileAttributes::class.java)
+        Entry(path, a.isDirectory, if (a.isDirectory) 0 else a.size(), a.lastModifiedTime().toMillis())
+    } catch (e: Exception) {
+        // Atalho quebrado ou nome estranho: cai no jeito antigo, que nunca falha.
+        val f = File(path); Entry(path, f.isDirectory, f.length(), f.lastModified())
+    }
+
+    /** O conteúdo de uma pasta, com uma consulta ao disco por item. Pastas grandes são lidas em paralelo. Nulo: sem acesso. */
+    fun entries(dir: File, pool: java.util.concurrent.ExecutorService? = null): List<Entry>? {
+        val names = dir.list() ?: return null
+        val base = dir.path.trimEnd(File.separatorChar) + File.separator
+        if (pool == null || names.size < 300) return names.map { entry(base + it) }
+        val step = (names.size + 3) / 4
+        return try {
+            pool.invokeAll((names.indices step step).map { from ->
+                java.util.concurrent.Callable { (from until minOf(from + step, names.size)).map { entry(base + names[it]) } }
+            }).flatMap { it.get() }
+        } catch (e: Exception) { names.map { entry(base + it) } }
+    }
+
+    /** Pastas primeiro; depois por nome, data ou tamanho. Tudo na memória. */
+    fun <T : File> order(l: List<T>, by: String?, hidden: Boolean): List<T> {
+        val c: Comparator<File> = when (by) {
+            "data" -> compareByDescending { it.lastModified() }
+            "tamanho" -> compareByDescending { it.length() }
+            else -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+        }
+        return l.filter { hidden || !it.name.startsWith(".") }.sortedWith(compareBy<File> { !it.isDirectory }.then(c))
+    }
+
+    /** As duas listas mostram a mesma coisa? Evita redesenhar a tela à toa. */
+    fun equal(a: List<File>?, b: List<File>): Boolean {
+        if (a == null || a.size != b.size) return false
+        for (i in a.indices) {
+            val x = a[i]; val y = b[i]
+            if (x.path != y.path || x.isDirectory != y.isDirectory || x.length() != y.length() || x.lastModified() != y.lastModified()) return false
+        }
+        return true
+    }
+
+    fun items(n: Int) = "$n " + if (n == 1) "item" else "itens"
+
     fun size(n: Long): String = when {
         n >= 1L shl 30 -> String.format("%.1f GB", n / (1L shl 30).toDouble())
         n >= 1L shl 20 -> String.format("%.1f MB", n / (1L shl 20).toDouble())

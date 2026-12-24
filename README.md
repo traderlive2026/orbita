@@ -14,7 +14,9 @@ Na primeira vez, toque em Permitir e ligue "Acesso a todos os arquivos".
 ## Pendrive e cartão SD
 - Aparecem na tela inicial quando conectados. Dá para copiar, mover e ocultar (Reservado).
 
-- Menu ⋮, "Abrir ao conectar pendrive/SD": pede "Sobrepor a outros apps" (no HyperOS, também início automático).
+- Abrir ao conectar (vem ligado; menu ⋮ para desligar): ao conectar um pendrive, o Android pergunta se abre com o Órbita;
+  marque "sempre" e ele passa a abrir direto na pasta do pendrive. Com o Órbita já na tela, abre sem perguntar.
+  Para cartão de memória com o app fechado, ainda é preciso "Sobrepor a outros apps" (no HyperOS, também início automático).
 
 ## Nuvem
 - Várias contas de Google Drive (as do aparelho), Nextcloud e TrueNAS/WebDAV. Sair: menu ⋮.

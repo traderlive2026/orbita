@@ -47,11 +47,27 @@ const val SECOND = "Reservado"
 
 class MainActivity : Activity() {
     /** Uma tela: nome, como carregar e se faz parte do cofre. */
-    class Screen(val title: String, val secret: Boolean = false, val dir: File? = null, val kindOf: String = "files", val load: () -> List<File> = { emptyList() }) { var position = 0 }
+    class Screen(val title: String, val secret: Boolean = false, val dir: File? = null, val kindOf: String = "files", val load: () -> List<File> = { emptyList() }) {
+        var position = 0
+        var items: List<File>? = null     // o que já foi carregado: voltar para esta tela é imediato
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private val disk = Executors.newSingleThreadExecutor()
     private val small = Executors.newFixedThreadPool(2)
+    // Cada trabalho na sua fila: a lista da pasta nunca espera atrás de miniaturas.
+    private val io = Executors.newFixedThreadPool(3)
+    private val stat = Executors.newFixedThreadPool(4)
+    private val calm = java.util.concurrent.ThreadFactory { r -> Thread(r).apply { priority = Thread.MIN_PRIORITY } }
+    private val ahead = Executors.newSingleThreadExecutor(calm)
+    /** As miniaturas pedidas por último (as que estão na tela) saem primeiro. */
+    private val pictures = java.util.concurrent.ThreadPoolExecutor(3, 3, 0, java.util.concurrent.TimeUnit.SECONDS,
+        object : java.util.concurrent.LinkedBlockingDeque<Runnable>() { override fun offer(e: Runnable) = offerFirst(e) }, calm)
+    /** Pastas já lidas, para abrir na hora; a leitura de verdade roda logo atrás e corrige a tela se algo mudou. */
+    private val dirs = object : LruCache<String, List<Entry>>(60_000) { override fun sizeOf(k: String, v: List<Entry>) = v.size + 1 }
+    private val counts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val asked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val minis by lazy { File(cacheDir, "minis") }
     private val thumbs = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) { override fun sizeOf(k: String, v: Bitmap) = v.byteCount }
 
     private val stack = ArrayList<Screen>()
@@ -112,7 +128,16 @@ class MainActivity : Activity() {
         Updater.clean(this); Updater.onTv = isTv()
         stack.add(Screen("Órbita", kindOf = "home"))
         render()
+        // Quem tinha desligado "abrir ao conectar" continua com tudo desligado.
+        if (!autoOpen()) runCatching { setAutoOpen(false) }
         if (!access()) askAccess() else openVolume(intent)
+        ahead.execute { Minis.trim(minis) }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        main.removeCallbacksAndMessages(null)
+        for (e in listOf(io, stat, ahead, pictures, small)) e.shutdownNow()
     }
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
@@ -128,32 +153,59 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); openVolume(i) }
 
-    /** Só abre um caminho que seja mesmo de um pendrive ou cartão conectado. */
+    /** O app foi chamado por causa de um pendrive ou cartão: vai direto para ele. */
     private fun openVolume(i: Intent) {
-        val path = i.getStringExtra("volume") ?: return
+        val usb = i.action == USB_ATTACHED
+        val path = i.getStringExtra("volume")
         i.removeExtra("volume")
-        if (busy || screen.secret) return
-        val (name, dir) = removable().firstOrNull { it.second.path == path } ?: return
+        if (usb) { setIntent(Intent(this, MainActivity::class.java)); if (access()) waitUsb(removable().map { it.second.path }.toSet(), 0) }
+        else if (path != null) openPath(path)
+    }
+
+    /** Só abre um caminho que seja mesmo de um pendrive ou cartão conectado. Diz se ele está aberto. */
+    private fun openPath(path: String): Boolean {
+        val (name, dir) = removable().firstOrNull { it.second.path == path } ?: return false
+        if (stack.any { it.dir?.path == path }) return true
+        if (busy || screen.secret || selected.isNotEmpty() || isFinishing) return false
         while (stack.size > 1) stack.removeAt(stack.size - 1)
         grid = null; folder(dir, name)
+        android.util.Log.i("Orbita", "aberto ao conectar: $path")
+        return true
+    }
+
+    /**
+     * O aviso de "USB conectado" chega alguns segundos antes de o Android terminar de preparar o pendrive.
+     * Espera por ele (até 25 s) e abre assim que aparecer.
+     */
+    private fun waitUsb(before: Set<String>, tries: Int) {
+        if (isDestroyed) return
+        val now = removable().map { it.second.path }
+        // O que apareceu depois do aviso; ou, passado um instante, o único que há (já estava pronto quando o app abriu).
+        val pick = now.firstOrNull { it !in before } ?: now.singleOrNull()?.takeIf { tries >= 4 }
+        if (pick != null) { openPath(pick); return }
+        if (tries == 2 && stack.size == 1) toast("Preparando o pendrive…")
+        if (tries < 50) main.postDelayed({ waitUsb(before, tries + 1) }, 500)
     }
 
     private val connected by lazy { android.content.ComponentName(this, Conectado::class.java) }
-    private fun autoOpen() = packageManager.getComponentEnabledSetting(connected) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
-        (Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this))
-    private fun setAutoOpen(on: Boolean) = packageManager.setComponentEnabledSetting(connected,
-        if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+    private val plugged by lazy { android.content.ComponentName(packageName, "br.com.orbita.app.Pendrive") }
+    private fun autoOpen() = packageManager.getComponentEnabledSetting(connected) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+    private fun setAutoOpen(on: Boolean) {
+        val state = if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        packageManager.setComponentEnabledSetting(connected, state, PackageManager.DONT_KILL_APP)
+        packageManager.setComponentEnabledSetting(plugged, state, PackageManager.DONT_KILL_APP)
+    }
 
     private fun toggleAutoOpen() {
         if (autoOpen()) { setAutoOpen(false); return toast("Não vai mais abrir sozinho") }
         setAutoOpen(true)
-        if (Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this)) return toast("Pronto: conecte o pendrive ou cartão")
-        askOverlay()
+        toast("Pronto. Ao conectar o pendrive, se o Android perguntar, escolha o Órbita e marque \"sempre\".")
+        if (!isTv() && Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(this)) askOverlay()
     }
 
     private fun askOverlay() {
         val xiaomi = listOf("xiaomi", "redmi", "poco").any { it == Build.MANUFACTURER.lowercase() || it == Build.BRAND.lowercase() }
-        confirm("Uma permissão", "Para o Órbita abrir sozinho, ligue \"Sobrepor a outros apps\" para ele." +
+        confirm("Uma permissão", "Para o Órbita abrir sozinho também com cartão de memória, ligue \"Sobrepor a outros apps\" para ele." +
             if (xiaomi) "\n\nNo HyperOS, ligue também \"Início automático\" e \"Exibir janelas pop-up em segundo plano\", nos detalhes do app." else "", "Abrir ajustes") {
             runCatching { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
                 .onFailure { toast("Este aparelho não tem essa permissão nos ajustes") }
@@ -283,7 +335,7 @@ class MainActivity : Activity() {
     private fun vaultTiles(s: Screen, my: Int) {
         val dir = s.dir!!
         body.removeAllViews()
-        small.execute {
+        io.execute {
             val found = list(dir).groupBy { kind(it) }
             main.post {
                 if (my != seq) return@post
@@ -314,16 +366,39 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun inApp(d: File) = d.path.startsWith(filesDir.path) || d.path.startsWith(applicationInfo.dataDir)
+    private fun dotted() = prefs.getBoolean("ocultos", false)
+
+    /** Lê a pasta do disco (fora da tela) e guarda o resultado para a próxima visita. */
     private fun list(d: File): List<File> {
-        val hidden = prefs.getBoolean("ocultos", false) || Core.inside(d, filesDir)
-        val l = d.listFiles()?.filter { hidden || !it.name.startsWith(".") } ?: emptyList()
-        val by: Comparator<File> = when (prefs.getString("ordem", "nome")) {
-            "data" -> compareByDescending { it.lastModified() }
-            "tamanho" -> compareByDescending { it.length() }
-            else -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-        }
-        return l.sortedWith(compareBy<File> { !it.isDirectory }.then(by))
+        val secret = inApp(d)
+        var raw = Core.entries(d, stat)
+        // Pendrive recém-conectado pode levar um instante para responder.
+        if (raw == null && d.path in roots) for (i in 1..8) { Thread.sleep(350); raw = Core.entries(d, stat); if (raw != null) break }
+        if (raw == null) dirs.remove(d.path)
+        else if (!secret) { dirs.put(d.path, raw); counts[d.path] = raw.count { dotted() || !it.name.startsWith(".") } }
+        return Core.order(raw ?: emptyList(), prefs.getString("ordem", "nome"), dotted() || secret)
     }
+
+    /** A mesma pasta, como estava na última leitura. Sai na hora. */
+    private fun remembered(d: File): List<File>? = dirs.get(d.path)?.let { Core.order(it, prefs.getString("ordem", "nome"), dotted()) }
+
+    /** Enquanto a pessoa olha a lista, adianta a leitura das primeiras subpastas: ao tocar, já estão prontas. */
+    private fun readAhead(l: List<File>, my: Int) {
+        val subs = l.asSequence().filter { it.isDirectory && dirs.get(it.path) == null }.take(24).toList()
+        if (subs.isEmpty()) return
+        ahead.execute {
+            for (d in subs) {
+                if (my != seq) return@execute
+                val raw = Core.entries(d) ?: continue
+                dirs.put(d.path, raw); counts[d.path] = raw.count { dotted() || !it.name.startsWith(".") }
+            }
+            main.post { if (my == seq) (grid?.adapter as? BaseAdapter)?.notifyDataSetChanged() }
+        }
+    }
+
+    /** Depois de copiar, mover ou apagar, nada do que estava guardado vale mais. */
+    private fun forgetAll() { dirs.evictAll(); counts.clear(); asked.clear(); summary = null; stack.forEach { it.items = null } }
 
     fun folder(d: File, name: String = d.name, secret: Boolean = false) = go(Screen(name, secret, d) { list(d) })
 
@@ -332,15 +407,32 @@ class MainActivity : Activity() {
         if (s.secret) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         title.text = if (selected.isEmpty()) s.title else "${selected.size} selecionado" + if (selected.size > 1) "s" else ""
         bar(s)
+        if (s.kindOf in listOf("home", "vault", "apps", "analysis")) grid = null
         when (s.kindOf) {
             "home" -> home()
             "vault" -> vaultTiles(s, my)
             "apps" -> apps(my)
             "analysis" -> analysis(my)
             else -> {
-                grid?.let { s.position = it.firstVisiblePosition }; grid = null
-                body.removeAllViews(); body.addView(note("Carregando…"))
-                small.execute { val l = runCatching { s.load() }.getOrDefault(emptyList()); main.post { if (my == seq) show(l) } }
+                // Primeiro o que já se sabe (na hora); a leitura do disco roda atrás e só mexe na tela se algo mudou.
+                val known = s.items ?: s.dir?.takeIf { !s.secret }?.let { remembered(it) }?.also { s.items = it }
+                if (known != null) show(known)
+                else {
+                    grid?.let { s.position = it.firstVisiblePosition }; grid = null
+                    body.removeAllViews()
+                    // Só avisa que está carregando se demorar de verdade: nas pastas comuns a lista chega antes.
+                    main.postDelayed({ if (my == seq && s.items == null && body.childCount == 0) body.addView(note("Carregando…")) }, 250)
+                }
+                io.execute {
+                    val t = android.os.SystemClock.elapsedRealtime()
+                    val l = runCatching { s.load() }.getOrDefault(emptyList())
+                    android.util.Log.i("Orbita", "lista \"${s.title}\": ${l.size} itens lidos em ${android.os.SystemClock.elapsedRealtime() - t} ms" + if (known != null) " (a tela ja mostrava)" else "")
+                    main.post {
+                        if (my != seq) return@post
+                        if (!Core.equal(s.items, l)) { s.items = l; show(l) }
+                        if (s.dir != null && !s.secret) readAhead(l, my)
+                    }
+                }
             }
         }
     }
@@ -395,22 +487,27 @@ class MainActivity : Activity() {
             removable().map { (name, dir) ->
                 Tile(name, "${Core.size(dir.usableSpace)} livres", R.drawable.t_usb) { folder(dir, name) }
             }
+        // Os números da última vez aparecem na hora; a conta nova só é refeita se já tiver passado um tempo.
+        summary?.forEach { (i, t) -> list[i].info = t }
         val g = tiles(list, used); body.removeAllViews(); body.addView(g); g.requestFocus()
         val my = seq
+        if (summary != null && android.os.SystemClock.elapsedRealtime() - summaryAt < 20_000) return
         small.execute {
             val byKind = Data.all(this, null).groupBy { kind(it) }
             fun info(l: List<File>?) = if (l == null) "0" else "${Core.size(l.sumOf { it.length() })} (${l.size})"
-            val d = Data.downloads().listFiles()?.filter { !it.name.startsWith(".") }
-            val infos = mapOf(1 to (d?.let { "${it.size} ${if (it.size == 1) "item" else "itens"}" } ?: " "), 3 to info(byKind[Kind.IMAGE]), 4 to info(byKind[Kind.AUDIO]),
-                5 to info(byKind[Kind.VIDEO]), 6 to info(byKind[Kind.DOC]))
-            val n = launchable().size
+            val d = Data.downloads().list()?.count { !it.startsWith(".") }
+            val infos = mapOf(1 to (d?.let { Core.items(it) } ?: " "), 3 to info(byKind[Kind.IMAGE]), 4 to info(byKind[Kind.AUDIO]),
+                5 to info(byKind[Kind.VIDEO]), 6 to info(byKind[Kind.DOC]), 7 to "${launchable().size} apps")
             main.post {
+                summary = infos; summaryAt = android.os.SystemClock.elapsedRealtime()
                 if (my != seq) return@post
-                infos.forEach { (i, t) -> list[i].info = t }; list[7].info = "$n apps"
+                infos.forEach { (i, t) -> list[i].info = t }
                 (g.adapter as BaseAdapter).notifyDataSetChanged()
             }
         }
     }
+    private var summary: Map<Int, String>? = null
+    private var summaryAt = 0L
 
     /** Pendrives e cartões SD que estão conectados agora. */
     private fun removable(): List<Pair<String, File>> {
@@ -420,18 +517,51 @@ class MainActivity : Activity() {
             val dir = if (Build.VERSION.SDK_INT >= 30) v.directory
                 else old.firstOrNull { manager.getStorageVolume(it)?.uuid == v.uuid }?.path?.substringBefore("/Android/")?.let { File(it) }
             dir?.let { v.getDescription(this) to it }
+        }.also { l -> roots = l.map { it.second.path }.toSet(); everRoots.addAll(roots) }
+    }
+    @Volatile private var roots: Set<String> = emptySet()
+    private val everRoots = HashSet<String>()
+
+    /** Tiraram o pendrive: sai das telas dele, em vez de deixar uma lista que não existe mais. */
+    private fun leaveGone(ejected: String? = null) {
+        val now = removable().map { it.second.path }.filter { it != ejected }
+        val lost = everRoots.filter { it !in now }
+        if (lost.isEmpty()) return
+        fun gone(f: File?) = f != null && lost.any { f.path == it || f.path.startsWith("$it/") }
+        for (r in lost) { dirs.snapshot().keys.filter { it == r || it.startsWith("$r/") }.forEach { dirs.remove(it) } }
+        if (Area.files.any { gone(it) }) Area.files = emptyList()
+        val at = stack.indexOfFirst { gone(it.dir) }
+        if (at > 0) {
+            viewer?.dismiss(); selected.clear(); grid = null
+            while (stack.size > at) stack.removeAt(stack.size - 1)
+            toast("O pendrive foi retirado"); render()
+            android.util.Log.i("Orbita", "retirado: saiu das telas do pendrive")
         }
     }
 
-    /** Avisa quando colocam ou tiram um pendrive, só enquanto o app está na tela. */
+    /** Colocaram ou tiraram um pendrive com o app na tela. */
     private val volumes = object : android.content.BroadcastReceiver() {
-        override fun onReceive(c: android.content.Context, i: Intent) { if (stack.isNotEmpty() && screen.kindOf == "home") render() }
+        override fun onReceive(c: android.content.Context, i: Intent) {
+            if (stack.isEmpty()) return
+            val path = i.data?.path
+            if (i.action == Intent.ACTION_MEDIA_MOUNTED) {
+                // Conectou: vai direto para ele (se a opção estiver ligada); senão, só atualiza a tela inicial.
+                if (!(path != null && autoOpen() && access() && openPath(path)) && screen.kindOf == "home") render()
+            } else {
+                leaveGone(path)
+                if (screen.kindOf == "home") render()
+            }
+        }
     }
     override fun onStart() {
         super.onStart()
         val f = android.content.IntentFilter().apply {
-            addAction(Intent.ACTION_MEDIA_MOUNTED); addAction(Intent.ACTION_MEDIA_UNMOUNTED); addAction(Intent.ACTION_MEDIA_EJECT); addDataScheme("file") }
+            addAction(Intent.ACTION_MEDIA_MOUNTED); addAction(Intent.ACTION_MEDIA_UNMOUNTED); addAction(Intent.ACTION_MEDIA_EJECT)
+            addAction(Intent.ACTION_MEDIA_REMOVED); addAction(Intent.ACTION_MEDIA_BAD_REMOVAL); addDataScheme("file") }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(volumes, f, RECEIVER_NOT_EXPORTED) else registerReceiver(volumes, f)
+        // Enquanto o app esteve fora da tela, outro app pode ter mexido nos arquivos, e o pendrive pode ter saído.
+        counts.clear(); asked.clear()
+        if (stack.isNotEmpty()) leaveGone()
     }
 
     private fun cometa() {
@@ -450,12 +580,20 @@ class MainActivity : Activity() {
     // ---------- lista de arquivos ----------
     private var grid: GridView? = null
 
+    private var gridOf: Screen? = null
+    private var gridTiles = false
+
     private fun show(l: List<File>) {
-        files = l; body.removeAllViews()
-        selected.retainAll(l.toSet())
+        if (selected.isNotEmpty()) selected.retainAll(l.toSet())
         val s = screen
         val mediaCount = l.count { kind(it).let { k -> k == Kind.IMAGE || k == Kind.VIDEO } }
         val asGrid = l.isNotEmpty() && mediaCount * 2 > l.size
+        // A mesma tela, do mesmo jeito: troca só o conteúdo, sem remontar a lista nem perder o lugar.
+        val now = grid
+        if (now != null && gridOf === s && gridTiles == asGrid && l.isNotEmpty() && now.isAttachedToWindow) {
+            files = l; (now.adapter as BaseAdapter).notifyDataSetChanged(); return
+        }
+        files = l; body.removeAllViews()
         if (l.isEmpty()) {
             val t = when {
                 s.kindOf == "vault" -> "Vazio.\n\nToque em \"+ Adicionar\" para escolher o que ocultar."
@@ -470,17 +608,32 @@ class MainActivity : Activity() {
             setDrawSelectorOnTop(true); selector.alpha = 110
         }
         g.adapter = object : BaseAdapter() {
-            override fun getCount() = l.size
-            override fun getItem(i: Int) = l[i]
+            override fun getCount() = files.size
+            override fun getItem(i: Int) = files[i]
             override fun getItemId(i: Int) = i.toLong()
-            override fun getView(i: Int, old: View?, p: ViewGroup) = row(l[i], asGrid, old)
+            override fun getView(i: Int, old: View?, p: ViewGroup) = row(files[i], asGrid, old)
         }
-        g.setOnItemClickListener { _, _, i, _ -> if (selected.isNotEmpty() || s.kindOf == "pick") toggle(l[i]) else open(l[i]) }
-        g.setOnItemLongClickListener { _, _, i, _ -> toggle(l[i]); true }
-        grid = g; body.addView(g); g.setSelection(s.position); g.requestFocus()
+        g.setOnItemClickListener { _, _, i, _ -> files.getOrNull(i)?.let { if (selected.isNotEmpty() || s.kindOf == "pick") toggle(it) else open(it) } }
+        g.setOnItemLongClickListener { _, _, i, _ -> files.getOrNull(i)?.let { toggle(it) }; true }
+        grid = g; gridOf = s; gridTiles = asGrid; body.addView(g); g.setSelection(s.position); g.requestFocus()
     }
 
-    private class Row(val img: ImageView, val name: TextView, val info: TextView)
+    private class Row(val img: ImageView, val name: TextView, val info: TextView) { var marked: Boolean? = null; var path = "" }
+
+    /** Quantos itens a pasta tem. Se ainda não se sabe, conta fora da tela e preenche quando chegar. */
+    private fun count(f: File, r: Row): String {
+        val p = f.path
+        counts[p]?.let { return Core.items(it) }
+        val all = dotted() || screen.secret
+        if (asked.add(p)) ahead.execute {
+            try {
+                if (r.path != p) return@execute
+                val n = counts[p] ?: (runCatching { File(p).list() }.getOrNull()?.count { all || !it.startsWith(".") } ?: 0).also { counts[p] = it }
+                main.post { if (r.path == p) r.info.text = Core.items(n) }
+            } finally { asked.remove(p) }
+        }
+        return " "
+    }
 
     private fun row(f: File, asGrid: Boolean, old: View?): View {
         val v = (old as? LinearLayout) ?: LinearLayout(this).apply {
@@ -500,21 +653,27 @@ class MainActivity : Activity() {
             tag = Row(img, name, info)
         }
         val r = v.tag as Row
-        v.background = focusable(if (f in selected) 0xFF3A3115.toInt() else 0, 12)
+        // Nada aqui consulta o disco: tudo vem do que foi lido junto com a lista.
+        val marked = selected.isNotEmpty() && f in selected
+        if (r.marked != marked) { r.marked = marked; v.background = focusable(if (marked) 0xFF3A3115.toInt() else 0, 12) }
         r.name.text = f.name
-        r.info.text = if (f.isDirectory) "${f.list()?.size ?: 0} itens" else Core.size(f.length())
+        r.path = f.path
+        r.info.text = if (f.isDirectory) count(f, r) else Core.size(f.length())
         val k = kind(f)
         val icon = when (k) { Kind.FOLDER -> R.drawable.t_folder; Kind.IMAGE -> R.drawable.t_img; Kind.VIDEO -> R.drawable.t_vid
             Kind.AUDIO -> R.drawable.t_aud; Kind.DOC -> R.drawable.t_doc; Kind.APK -> R.drawable.t_app; else -> R.drawable.t_file }
-        val key = f.path + ":" + f.lastModified()
+        val px = dp(if (asGrid) 120 else 56)
+        val key = f.path + ":" + f.lastModified() + ":" + px
         r.img.tag = key
         val cached = thumbs.get(key)
         r.img.scaleType = if (cached != null) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
         if (cached != null) r.img.setImageBitmap(cached) else {
             r.img.setImageResource(icon)
-            if (k == Kind.IMAGE || k == Kind.VIDEO) small.execute {
+            // O que é oculto só tem miniatura na memória; o resto fica guardado para a próxima vez.
+            val keep = if (screen.secret || inApp(f)) null else minis
+            if (k == Kind.IMAGE || k == Kind.VIDEO) pictures.execute {
                 if (r.img.tag != key) return@execute
-                val b = Data.thumb(f, dp(120)) ?: return@execute
+                val b = Minis.load(keep, f, px) ?: return@execute
                 thumbs.put(key, b)
                 main.post { if (r.img.tag == key) { r.img.scaleType = ImageView.ScaleType.CENTER_CROP; r.img.setImageBitmap(b) } }
             }
@@ -530,7 +689,7 @@ class MainActivity : Activity() {
     }
 
     private fun open(f: File) {
-        if (f.isDirectory) return folder(f, f.name, screen.secret)
+        if (f.isDirectory) return folder(File(f.path), f.name, screen.secret)
         val k = kind(f)
         val inApp = k == Kind.IMAGE || k == Kind.VIDEO || k == Kind.AUDIO || f.extension.lowercase() in listOf("pdf", "txt")
         if (inApp) { Viewer.show(this, f, files.filter { kind(it) == k }, screen.secret); return }
@@ -561,11 +720,12 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF1B1B1B.toInt(), 24)
             setOnClickListener { run() }
         }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
+        // Quem copia, move ou apaga recebe arquivos comuns, que consultam o disco na hora (não a foto tirada pela lista).
         if (selected.isNotEmpty() && s.kindOf == "pick") {
-            val pick = selected.toList()
+            val pick = selected.map { File(it.path) }
             add("Ocultar ${pick.size}") { hide(pick) }
         } else if (selected.isNotEmpty()) {
-            val pick = selected.toList()
+            val pick = selected.map { File(it.path) }
             add("Copiar") { take(pick, false) }
             add("Mover") { take(pick, true) }
             if (s.secret && s.kindOf != "pick") add("Mostrar") { restore(pick) }
@@ -603,7 +763,7 @@ class MainActivity : Activity() {
             main.post {
                 busy = false; window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 runCatching { wait.dismiss() }
-                selected.clear(); render()
+                selected.clear(); forgetAll(); render()
                 if (error == null) { toast(done); after() } else alert("Não terminou", error.message ?: "Falha")
             }
         }
@@ -647,7 +807,7 @@ class MainActivity : Activity() {
             val into = vault
             val picking = screen.kindOf == "pick"
             work("Ocultando", "Guardado em $SECOND", { if (picking && screen.kindOf == "pick") onBackPressed() }) { changed, moved ->
-                for (f in l) { val old = leaves(f); try { into.hide(f, moved) } finally { changed += old } }
+                for (f in l) { val old = leaves(f); old.forEach { Minis.forget(minis, it) }; try { into.hide(f, moved) } finally { changed += old } }
             }
         }
         val ask = {
@@ -717,7 +877,7 @@ class MainActivity : Activity() {
         val to = File(f.parentFile, n)
         val old = leaves(f)
         if (to.exists() || !f.renameTo(to)) toast("Não deu para renomear") else scan(old + leaves(to))
-        selected.clear(); render()
+        selected.clear(); forgetAll(); render()
     }
 
     // ---------- menu ----------
@@ -727,10 +887,10 @@ class MainActivity : Activity() {
         if (!access()) add("Permitir acesso") { askAccess() }
         if (isTv()) add("Ajustar tela") { screenMargin() }
         if (s.dir != null) {
-            add("Nova pasta") { ask("Nova pasta", "Nova pasta") { n -> if (!File(s.dir, n).mkdir()) toast("Não deu para criar"); render() } }
+            add("Nova pasta") { ask("Nova pasta", "Nova pasta") { n -> if (!File(s.dir, n).mkdir()) toast("Não deu para criar"); forgetAll(); render() } }
             add("Selecionar tudo") { selected.addAll(files); render() }
             for ((k, t) in listOf("nome" to "Ordenar por nome", "data" to "Ordenar por data", "tamanho" to "Ordenar por tamanho"))
-                add(t) { prefs.edit().putString("ordem", k).apply(); render() }
+                add(t) { prefs.edit().putString("ordem", k).apply(); stack.forEach { it.items = null }; render() }
         }
         if (s.kindOf == "vault") add("Buscar no WhatsApp") { picker("Escolha no WhatsApp") { Data.whatsapp() } }
         if (s.secret) {
@@ -739,11 +899,11 @@ class MainActivity : Activity() {
             add("Fechar pasta oculta") { lock() }
         } else {
             add(if (prefs.getBoolean("ocultos", false)) "Esconder arquivos com ponto" else "Ver arquivos com ponto") {
-                prefs.edit().putBoolean("ocultos", !prefs.getBoolean("ocultos", false)).apply(); render() }
+                prefs.edit().putBoolean("ocultos", !prefs.getBoolean("ocultos", false)).apply(); forgetAll(); render() }
             add(if (autoOpen()) "Não abrir ao conectar pendrive" else "Abrir ao conectar pendrive/SD") { toggleAutoOpen() }
             add("Procurar atualização") { update() }
         }
-        add("Atualizar tela") { render() }
+        add("Atualizar tela") { forgetAll(); render() }
         add("Sobre") { alert("Órbita ${BuildConfig.VERSION_NAME}", "Gerenciador de arquivos. Nada roda quando o app está fechado.") }
         p.show()
     }
@@ -836,5 +996,8 @@ class MainActivity : Activity() {
     private fun alert(t: String, m: String?) { AlertDialog.Builder(this).setTitle(t).setMessage(m).setPositiveButton("OK", null).show() }
     fun toast(m: String) { Toast.makeText(this, m, Toast.LENGTH_LONG).show() }
 
-    companion object { const val COMETA = "br.com.cometa.app" }
+    companion object {
+        const val COMETA = "br.com.cometa.app"
+        const val USB_ATTACHED = "android.hardware.usb.action.USB_DEVICE_ATTACHED"
+    }
 }
