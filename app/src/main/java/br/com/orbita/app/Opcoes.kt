@@ -15,7 +15,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 
 /** Quanto tempo segurar para as opções aparecerem. */
-const val HOLD = 1400L
+const val HOLD = 1000L
 
 class Opcao(val name: String, val icon: Int, val danger: Boolean = false, val art: android.graphics.drawable.Drawable? = null, val run: () -> Unit)
 

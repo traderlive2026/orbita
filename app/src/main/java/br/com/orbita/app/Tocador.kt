@@ -80,6 +80,7 @@ object Som {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             setHandleAudioBecomingNoisy(true); setWakeMode(C.WAKE_MODE_LOCAL)
             setMediaItems(l.map { MediaItem.fromUri(it.uri) }, at.coerceIn(l.indices), 0)
+            repeatMode = app.getSharedPreferences("orbita", 0).getInt("repetir", Player.REPEAT_MODE_OFF)
             addListener(object : Player.Listener {
                 override fun onMediaItemTransition(i: MediaItem?, why: Int) { error = null; about(app); tell() }
                 override fun onIsPlayingChanged(on: Boolean) { main.removeCallbacks(idle); if (!on) main.postDelayed(idle, 600_000); tell() }
@@ -204,7 +205,11 @@ class TelaMusica(private val a: Activity, private val back: () -> Unit) : FrameL
     private val time = Andamento(a) { Som.player?.seekTo(it) }
     private val play = Botao(a, Botao.Forma.PAUSAR, "Tocar ou pausar") { Som.toggle() }
     private val mix = Botao(a, Botao.Forma.MISTURAR, "Misturar") { Som.player?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }
-    private val again = Botao(a, Botao.Forma.REPETIR, "Repetir") { Som.player?.let { it.repeatMode = when (it.repeatMode) { Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL; Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE; else -> Player.REPEAT_MODE_OFF } } }
+    private val again = Botao(a, Botao.Forma.REPETIR, "Repetir") { Som.player?.let {
+        it.repeatMode = when (it.repeatMode) { Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ONE; Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ALL; else -> Player.REPEAT_MODE_OFF }
+        a.getSharedPreferences("orbita", 0).edit().putInt("repetir", it.repeatMode).apply() } }
+    /** Diz com palavras o que o botão de repetir está fazendo. */
+    private val how = a.label("", 14f, SOFT).apply { gravity = Gravity.CENTER; setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(4)); setOnClickListener { again.performClick() } }
     private val watch = { show() }
     private val beat = object : Runnable { override fun run() { tick(); postDelayed(this, 500) } }
     private var drawn: Any? = null; private var wide: Boolean? = null
@@ -221,17 +226,17 @@ class TelaMusica(private val a: Activity, private val back: () -> Unit) : FrameL
         val side = width > height
         if (wide == side) return
         wide = side
-        for (v in listOf(art, name, who, time, play, mix, again)) (v.parent as? android.view.ViewGroup)?.removeView(v)
+        for (v in listOf(art, name, who, time, play, mix, again, how)) (v.parent as? android.view.ViewGroup)?.removeView(v)
         removeAllViews()
         val keys = LinearLayout(a).apply {
             gravity = Gravity.CENTER
-            fun put(v: View, s: Int) = addView(v, LinearLayout.LayoutParams(a.dp(s), a.dp(s)).apply { marginStart = a.dp(5); marginEnd = a.dp(5) })
+            fun put(v: View, s: Int) = addView(v, LinearLayout.LayoutParams(a.dp(s), a.dp(s)).apply { marginStart = a.dp(2); marginEnd = a.dp(2) })
             put(mix, 46); put(Botao(a, Botao.Forma.ANTERIOR, "Anterior") { Som.previous() }, 54); put(play, 68); put(Botao(a, Botao.Forma.PROXIMO, "Próxima") { Som.next() }, 54); put(again, 46)
         }
         val info = LinearLayout(a).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(a.dp(24), a.dp(8), a.dp(24), a.dp(20))
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(a.dp(10), a.dp(8), a.dp(10), a.dp(20))
             addView(name, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)); addView(who, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = a.dp(4) })
-            addView(time, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = a.dp(18); bottomMargin = a.dp(12) }); addView(keys)
+            addView(time, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = a.dp(18); bottomMargin = a.dp(12) }); addView(keys); addView(how, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         addView(LinearLayout(a).apply {
             orientation = if (side) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(a.dp(12), a.dp(56), a.dp(12), a.dp(12))
@@ -246,6 +251,9 @@ class TelaMusica(private val a: Activity, private val back: () -> Unit) : FrameL
         name.text = Som.title; who.text = Som.error ?: Som.artist; who.setTextColor(if (Som.error != null) 0xFFE57373.toInt() else SOFT)
         play.forma = if (p.playWhenReady && p.playbackState != Player.STATE_ENDED && Som.error == null) Botao.Forma.PAUSAR else Botao.Forma.TOCAR
         mix.ligado = p.shuffleModeEnabled; again.ligado = p.repeatMode != Player.REPEAT_MODE_OFF; again.forma = if (p.repeatMode == Player.REPEAT_MODE_ONE) Botao.Forma.REPETIR1 else Botao.Forma.REPETIR
+        val folder = Som.list.mapNotNull { it.file?.parent }.distinct().size == 1
+        how.text = when (p.repeatMode) { Player.REPEAT_MODE_ONE -> "Repetindo só esta música"; Player.REPEAT_MODE_ALL -> "Repetindo a " + (if (folder) "pasta" else "lista") + " toda (${Som.list.size})"; else -> "Sem repetir" }
+        how.setTextColor(if (p.repeatMode == Player.REPEAT_MODE_OFF) SOFT else GOLD); again.contentDescription = "Repetir. Agora: ${how.text}"
         val key: Any = Som.art ?: "disco:" + Som.now?.name
         if (key != drawn) { drawn = key; art.setImageBitmap(Arte.album(a, Som.now?.name ?: "", Som.art, a.dp(320))) }
         tick()

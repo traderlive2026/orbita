@@ -76,8 +76,9 @@ class MainActivity : Activity() {
     private lateinit var title: TextView
     private lateinit var body: FrameLayout
     private lateinit var actions: LinearLayout
-    /** Só aparece com itens marcados. */
-    private lateinit var opts: TextView
+    /** Só aparece com itens marcados: Apagar, Copiar e Compartilhar tomam o lugar dos três pontinhos. */
+    private lateinit var opts: LinearLayout
+    private lateinit var dots: TextView
     private val selected = LinkedHashSet<File>()
     /** A barrinha da música que continua tocando. */
     private lateinit var song: LinearLayout
@@ -122,14 +123,11 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this).apply {
             setBackgroundColor(BAR); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), 0, dp(6), 0)
             addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            opts = label("Opções", 14f, GOLD).apply {
-                gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF2A2413.toInt(), 20); setPadding(dp(18), 0, dp(18), 0); visibility = View.GONE
-                setOnClickListener { choices(selected.toList()) }
-            }
-            addView(opts, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)).apply { marginEnd = dp(4) })
-            addView(label("⋮", 26f).apply {
+            opts = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE }
+            addView(opts, LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+            dots = label("⋮", 26f); addView(dots.apply {
                 gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(); contentDescription = "Menu"
-                setOnClickListener { menu(it) }
+                setOnClickListener { press(it) }
             }, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
         // Controle remoto não faz pinça: na TV, segurar OK no nome de cima abre o cofre.
@@ -162,7 +160,7 @@ class MainActivity : Activity() {
         // Quem tinha desligado "abrir ao conectar" continua com tudo desligado.
         if (!autoOpen()) runCatching { setAutoOpen(false) }
         if (!access()) askAccess() else openVolume(intent)
-        ahead.execute { Minis.trim(minis) }
+        ahead.execute { Minis.trim(minis); if (access()) Lixeira.purge(volumes()) }
     }
 
     /** Girou a tela ou abriu o aparelho dobrável: refaz as colunas para a largura nova. */
@@ -449,8 +447,7 @@ class MainActivity : Activity() {
         val s = screen; val my = ++seq
         width = resources.configuration.screenWidthDp
         if (s.secret) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        title.text = if (selected.isEmpty()) s.title else "${selected.size} selecionado" + if (selected.size > 1) "s" else ""
-        bar(s)
+        headline(); bar(s)
         if (s.kindOf in listOf("home", "vault", "apps", "analysis", "clean")) grid = null
         when (s.kindOf) {
             "home" -> home()
@@ -532,7 +529,8 @@ class MainActivity : Activity() {
             Tile("Novos arquivos", " ", R.drawable.t_new) { go(Screen("Novos arquivos") { Data.all(this, null, 200) }) },
             Tile("Nuvem", "Drive, OneDrive…", R.drawable.t_cloud) { startActivity(Intent(this, Nuvem::class.java)) },
             Tile("Cometa", "Enviar e receber", R.drawable.t_cometa) { cometa() },
-            Tile("Limpar o celular", "Repetidos e inúteis", R.drawable.t_clean) { goClean() }) +
+            Tile("Limpar o celular", "Repetidos e inúteis", R.drawable.t_clean) { goClean() },
+            Tile("Lixeira", " ", R.drawable.t_trash) { goTrash() }) +
             removable().map { (name, dir) ->
                 Tile(name, "${Core.size(dir.usableSpace)} livres", R.drawable.t_usb) { folder(dir, name) }
             }
@@ -546,7 +544,8 @@ class MainActivity : Activity() {
             fun info(l: List<File>?) = if (l == null) "0" else "${Core.size(l.sumOf { it.length() })} (${l.size})"
             val d = Data.downloads().list()?.count { dotted() || !Core.veiled(it) }
             val infos = mapOf(1 to (d?.let { Core.items(it) } ?: " "), 3 to info(byKind[Kind.IMAGE]), 4 to info(byKind[Kind.AUDIO]),
-                5 to info(byKind[Kind.VIDEO]), 6 to info(byKind[Kind.DOC]), 7 to "${launchable().size} apps")
+                5 to info(byKind[Kind.VIDEO]), 6 to info(byKind[Kind.DOC]), 7 to "${launchable().size} apps",
+                12 to Lixeira.count(volumes()).let { if (it == 0) "Vazia" else Core.items(it) })
             main.post {
                 summary = infos; summaryAt = android.os.SystemClock.elapsedRealtime()
                 if (my != seq) return@post
@@ -658,6 +657,7 @@ class MainActivity : Activity() {
         files = l; body.removeAllViews()
         if (l.isEmpty()) {
             val t = when {
+                s.kindOf == "trash" -> "A lixeira está vazia."
                 s.kindOf == "vault" -> "Vazio.\n\nToque em \"+ Adicionar\" para escolher o que ocultar."
                 !access() && !s.secret -> "Sem permissão para ver os arquivos.\nToque em ⋮ e em \"Permitir acesso\"."
                 else -> "Nada aqui."
@@ -718,14 +718,16 @@ class MainActivity : Activity() {
         val r = v.tag as Row
         // Nada aqui consulta o disco: tudo vem do que foi lido junto com a lista.
         val marked = selected.isNotEmpty() && f in selected
-        if (r.marked != marked) { r.marked = marked; v.background = focusable(if (marked) 0xFF3A3115.toInt() else 0, 12) }
+        if (r.marked != marked) { r.marked = marked; v.background = focusable(if (marked) 0xFF3A3115.toInt() else 0, 12); r.img.foregroundGravity = Gravity.TOP or Gravity.END; r.img.foreground = if (marked) getDrawable(R.drawable.o_marked) else null }
         r.name.text = f.name
         r.path = f.path
         val k = kind(f); val face = if (f.isDirectory) Forma.PASTA else caraDe(f.name).forma
         val w = dp(when (look) { 0 -> 52; 1 -> 120; 2 -> 176; 4 -> 64; else -> 120 }); val h = dp(when (look) { 0 -> 52; 1 -> 108; 2 -> 118; 4 -> 64; else -> 158 })
         val key = f.path + ":" + f.lastModified() + ":" + f.length() + ":" + look
         val more = lengths.get(key)
-        r.info.text = if (f.isDirectory) count(f, r) else Core.size(f.length()) + if (more.isNullOrEmpty()) "" else "  ·  $more"
+        val trash = screen.kindOf == "trash"
+        r.info.text = if (trash) (if (f.isDirectory) "Pasta" else Core.size(f.length())) + "  ·  " + Lixeira.daysLeft(f).let { if (it <= 0) "some hoje" else if (it == 1) "some em 1 dia" else "some em $it dias" }
+            else if (f.isDirectory) count(f, r) else Core.size(f.length()) + if (more.isNullOrEmpty()) "" else "  ·  $more"
         r.img.tag = key
         val cached = thumbs.get(key)
         // Foto ocupa o quadro todo; o resto mostra o desenho inteiro.
@@ -735,7 +737,7 @@ class MainActivity : Activity() {
         val keep = if (screen.secret || inApp(f)) null else minis
         // Em "Ícones" aparece só o desenho do formato, sem ler o arquivo (menos o app, que tem ícone próprio).
         val art = cached == null && (look != 4 || face == Forma.APP) && face in listOf(Forma.FOTO, Forma.FILME, Forma.LIVRO, Forma.DISCO, Forma.APP) && plain.get(key) == null
-        val time = look != 4 && more == null && (k == Kind.AUDIO || k == Kind.VIDEO)
+        val time = !trash && look != 4 && more == null && (k == Kind.AUDIO || k == Kind.VIDEO)
         if (art || time) pictures.execute {
             if (r.img.tag != key) return@execute
             if (art) {
@@ -759,14 +761,24 @@ class MainActivity : Activity() {
         val d = i.loadIcon(packageManager); Bitmap.createBitmap(dp(96), dp(96), Bitmap.Config.ARGB_8888).also { b -> d.setBounds(0, 0, b.width, b.height); d.draw(android.graphics.Canvas(b)) }
     }.getOrNull()
 
+    private fun headline() {
+        title.text = if (selected.isEmpty()) screen.title else "${selected.size} marcado" + if (selected.size > 1) "s" else ""
+        title.textSize = if (selected.isEmpty()) 20f else 16f
+    }
+
     private fun toggle(f: File) {
         if (!selected.remove(f)) selected.add(f)
-        title.text = if (selected.isEmpty()) screen.title else "${selected.size} selecionado" + if (selected.size > 1) "s" else ""
+        headline()
         (grid?.adapter as? BaseAdapter)?.notifyDataSetChanged()
         bar(screen)
     }
 
     private fun open(f: File) {
+        if (screen.kindOf == "trash") return trashed(listOf(f), true)
+        look(f)
+    }
+
+    private fun look(f: File) {
         if (f.isDirectory) return folder(File(f.path), f.name, screen.secret)
         val k = kind(f)
         if (Core.viewable(f.name)) { val same = files.filter { kind(it) == k && Core.viewable(it.name) }.ifEmpty { listOf(f) }
@@ -799,7 +811,23 @@ class MainActivity : Activity() {
     // ---------- ações ----------
     private fun bar(s: Screen) {
         actions.removeAllViews()
-        opts.visibility = if (selected.isNotEmpty() && s.kindOf != "pick") View.VISIBLE else View.GONE
+        val picking = selected.isNotEmpty() && s.kindOf != "pick"
+        opts.removeAllViews(); opts.visibility = if (picking) View.VISIBLE else View.GONE
+        fun key(t: String, icon: Int, color: Int = TEXT, run: (List<File>) -> Unit) = opts.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0, 12); contentDescription = t
+            addView(ImageView(this@MainActivity).apply { setImageResource(icon); setColorFilter(color) }, LinearLayout.LayoutParams(dp(24), dp(24)))
+            addView(label(t, 10f, color).apply { maxLines = 1; gravity = Gravity.CENTER })
+            // Quem copia, move ou apaga recebe arquivos comuns, que consultam o disco na hora.
+            setOnClickListener { run(selected.map { File(it.path) }) }
+        }, LinearLayout.LayoutParams(dp(if (t.length > 8) 74 else 54), dp(54)))
+        if (picking) {
+            key("Apagar", R.drawable.o_delete, 0xFFE57373.toInt()) { delete(it) }
+            if (s.kindOf == "trash") key("Restaurar", R.drawable.o_back) { untrash(it) }
+            else { key("Copiar", R.drawable.o_copy) { take(it, false) }; if (s.secret) key("Mostrar", R.drawable.o_open) { restore(it) } else key("Compartilhar", R.drawable.o_share) { send(it) } }
+        }
+        // Dourado: há algo copiado, e o menu começa por "Colar aqui".
+        val paste = pasting(s)
+        dots.setTextColor(if (paste) GOLD else TEXT); dots.contentDescription = if (picking) "Mais opções" else if (paste) "Menu, com Colar" else "Menu"
         fun add(t: String, run: () -> Unit) = actions.addView(label(t, 13f, GOLD).apply {
             gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF1B1B1B.toInt(), 24)
             setOnClickListener { run() }
@@ -809,22 +837,24 @@ class MainActivity : Activity() {
             val pick = selected.map { File(it.path) }
             add("Ocultar ${pick.size}") { hide(pick) }
         } else if (selected.isNotEmpty()) {
-            // Com itens marcados, as opções ficam no botão de cima e ao segurar; a lista usa a tela toda.
+            // Com itens marcados, as ações ficam em cima, no lugar dos três pontinhos.
         } else if (s.kindOf == "vault" || s.kindOf == "vaultType") {
             add("+ Adicionar") { addToVault() }
         } else if (s.wipe != null && !s.items.isNullOrEmpty()) {
             val l = s.items!!; val sum = l.sumOf { it.length() }
             add("Apagar tudo: ${Core.items(l.size)}" + if (sum > 0) " (${Core.size(sum)})" else "") { s.wipe.invoke(l) }
-        } else if (Area.any && s.dir != null) {
-            add(if (Area.cut) "Mover para cá" else "Colar aqui") { paste(s.dir) }
-            add("Cancelar") { Area.clear(); bar(screen) }
         }
         actions.visibility = if (actions.childCount > 0) View.VISIBLE else View.GONE
     }
 
+    private fun pasting(s: Screen) = selected.isEmpty() && Area.any && s.dir != null && s.kindOf == "files"
+
+    /** Os três pontinhos: com itens marcados, o resto das opções deles; sem nada marcado, o menu da tela. */
+    private fun press(at: View) { if (selected.isNotEmpty() && screen.kindOf != "pick") choices(selected.toList()) else menu(at) }
+
     private fun take(l: List<File>, cut: Boolean) {
         Area.clear(); Area.files = l; Area.cut = cut; selected.clear(); render()
-        toast("Abra o destino (Armazenamento ou Nuvem) e toque em \"" + (if (cut) "Mover para cá" else "Colar aqui") + "\"")
+        toast("Abra a pasta de destino e toque nos três pontinhos: \"" + (if (cut) "Mover para cá" else "Colar aqui") + "\" é o primeiro")
     }
 
     /** Roda uma operação fora da tela, mostrando o andamento, e avisa a galeria do que mudou. */
@@ -932,9 +962,58 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun delete(l: List<File>) = confirm("Apagar ${l.size} item(ns)?", "Não dá para desfazer.\n\n" + l.take(5).joinToString("\n") { it.name } + if (l.size > 5) "\n…" else "", "Apagar") {
-        work("Apagando", "Apagado") { changed, _ ->
-            for (f in l) { val old = leaves(f); val ok = f.deleteRecursively(); changed += old; left(f); if (!ok) throw java.io.IOException("Não deu para apagar ${f.name}") }
+    /** Apagar manda para a lixeira. Só some de vez o que já está nela e o que é do Reservado, que não pode aparecer em outro lugar. */
+    private fun delete(l: List<File>) {
+        val names = l.take(5).joinToString("\n") { it.name } + if (l.size > 5) "\n… e mais ${l.size - 5}" else ""
+        val trash = l.all { Lixeira.holds(it) }; val secret = l.any { inApp(it) }
+        if (trash || secret) return confirm("Apagar ${Core.items(l.size)} para sempre?", (if (secret) "O que está no $SECOND não passa pela lixeira. " else "") + "Não dá para desfazer.\n\n$names", "Apagar") {
+            work("Apagando", "Apagado para sempre") { changed, _ ->
+                for (f in l) if (trash) Lixeira.erase(f) else { val old = leaves(f); val ok = f.deleteRecursively(); changed += old; left(f); if (!ok) throw java.io.IOException("Não deu para apagar ${f.name}") }
+            }
+        }
+        confirm("Apagar ${Core.items(l.size)}?", (if (l.size == 1) "Vai" else "Vão") + " para a lixeira e ${if (l.size == 1) "some" else "somem"} de vez depois de ${Lixeira.DAYS} dias.\n\n$names", "Apagar") {
+            work("Apagando", "Foi para a lixeira") { changed, _ ->
+                for (f in l) { val old = leaves(f); Lixeira.put(f, volume(f)); changed += old }
+                main.post { if (Som.now?.file?.let { !File(it.path).exists() } == true) Som.stop(); Area.files = Area.files.filter { File(it.path).exists() } }
+            }
+        }
+    }
+
+    // ---------- lixeira ----------
+    private fun volumes(): List<File> = listOf(Data.root()) + roots.map { File(it) }
+    /** O armazenamento em que o arquivo está: a lixeira é sempre a do mesmo lugar. */
+    private fun volume(f: File): File = volumes().firstOrNull { f.path.startsWith(it.path + "/") } ?: File(Regex("^/storage/[^/]+").find(f.path)?.value ?: throw java.io.IOException("Não encontrei a lixeira deste armazenamento"))
+
+    private fun goTrash() = go(Screen("Lixeira", kindOf = "trash") { val v = volumes(); Lixeira.purge(v); Lixeira.items(v) })
+
+    private fun trashed(marked: List<File>, open: Boolean = false) {
+        val pick = marked.map { File(it.path) }; val one = marked.singleOrNull(); val l = ArrayList<Opcao>()
+        l += Opcao("Restaurar", R.drawable.o_back) { untrash(pick) }
+        if (open && one != null && !one.isDirectory) l += Opcao("Abrir", R.drawable.o_open) { look(one) }
+        l += Opcao("Apagar para sempre", R.drawable.o_delete, true) { delete(pick) }
+        if (selected.isEmpty()) l += Opcao("Selecionar vários", R.drawable.o_check) { one?.let { toggle(it) } } else more(l)
+        val from = one?.let { Lixeira.from(it)?.parentFile?.name }
+        options(one?.name ?: "${marked.size} itens", if (from != null) "Estava em $from" else "Na lixeira", l).mine()
+    }
+
+    private fun untrash(l: List<File>) {
+        val fallback = File(Data.downloads(), "Órbita"); var away = 0
+        work("Restaurando", "", { toast(if (away == 0) "Voltou para a pasta de origem" else "$away de ${l.size} em Downloads/Órbita, porque a pasta de origem não existe mais") }) { changed, moved ->
+            for (f in l) { val d = Lixeira.restore(f, fallback, moved); if (d.parentFile == fallback) away++; changed += leaves(d) }
+        }
+    }
+
+    private fun emptyTrash() {
+        val v = volumes()
+        small.execute {
+            val l = Lixeira.items(v); val sum = l.sumOf { Core.total(File(it.path)) }
+            main.post {
+                if (isDestroyed) return@post
+                if (l.isEmpty()) return@post toast("A lixeira já está vazia")
+                confirm("Esvaziar a lixeira?", "${Core.items(l.size)}, ${Core.size(sum)}. Somem para sempre e não dá para desfazer.", "Esvaziar") {
+                    work("Esvaziando", "Lixeira vazia. Liberado: ${Core.size(sum)}") { _, _ -> for (f in l) Lixeira.erase(f) }
+                }
+            }
         }
     }
 
@@ -966,25 +1045,29 @@ class MainActivity : Activity() {
         selected.clear(); render()
     }
 
-    /** Segurou um item: as opções valem para ele ou, com vários marcados, para todos. */
     private fun held(f: File) {
         if (screen.kindOf == "pick") return toggle(f)
-        if (selected.isNotEmpty() && f !in selected) toggle(f)
-        choices(if (selected.isEmpty()) listOf(f) else selected.toList())
+        // Segurar marca o item; daí em diante, tocar nos outros marca também. As ações aparecem em cima.
+        if (f !in selected) toggle(f)
     }
 
-    /** Compartilhar primeiro, Apagar em segundo, depois o resto. */
+    private fun more(l: ArrayList<Opcao>) {
+        l += Opcao("Selecionar tudo", R.drawable.o_check) { selected.addAll(files); render() }
+        l += Opcao("Desmarcar tudo", R.drawable.o_check) { selected.clear(); render() }
+    }
+
+    /** Apagar, Copiar e Compartilhar, nesta ordem; depois o resto. */
     private fun choices(marked: List<File>) {
         // Quem copia, move ou apaga recebe arquivos comuns, que consultam o disco na hora (não a foto tirada pela lista).
         val pick = marked.map { File(it.path) }; val one = marked.singleOrNull(); val file = pick.singleOrNull()
-        val picking = selected.isNotEmpty(); val hidden = screen.secret
+        if (screen.kindOf == "trash") return trashed(marked)
+        val hidden = screen.secret
         val l = ArrayList<Opcao>()
-        if (hidden) l += Opcao("Mostrar (tirar do Reservado)", R.drawable.o_open) { restore(pick) } else l += Opcao("Compartilhar", R.drawable.o_share) { send(pick) }
         l += Opcao("Apagar", R.drawable.o_delete, true) { delete(pick) }
-        if (picking) l += Opcao("Selecionar tudo", R.drawable.o_check) { selected.addAll(files); render() }
-        else l += Opcao("Selecionar vários", R.drawable.o_check) { one?.let { toggle(it) } }
         l += Opcao("Copiar", R.drawable.o_copy) { take(pick, false) }
+        if (hidden) l += Opcao("Mostrar (tirar do Reservado)", R.drawable.o_open) { restore(pick) } else l += Opcao("Compartilhar", R.drawable.o_share) { send(pick) }
         l += Opcao("Mover", R.drawable.o_move) { take(pick, true) }
+        more(l)
         if (!hidden) l += Opcao("Ocultar", R.drawable.o_lock) { hide(pick) }
         if (file != null) l += Opcao("Renomear", R.drawable.o_edit) { rename(file) }
         if (!hidden) l += Opcao("Compactar em ZIP", R.drawable.o_zip) {
@@ -1019,6 +1102,13 @@ class MainActivity : Activity() {
         val s = screen; val p = PopupMenu(this, at); val m = p.menu
         fun add(t: String, run: () -> Unit) = m.add(t).setOnMenuItemClickListener { run(); true }
         if (!access()) add("Permitir acesso") { askAccess() }
+        if (s.kindOf == "trash") { add("Esvaziar lixeira") { emptyTrash() }; if (this.files.isNotEmpty()) add("Restaurar tudo") { untrash(this.files.map { File(it.path) }) } }
+        if (pasting(s)) {
+            val n = Core.items(Area.files.size + Area.drive.size + Area.dav.size)
+            add((if (Area.cut) "Mover para cá" else "Colar aqui") + " ($n)") { paste(s.dir!!) }
+            add((if (Area.cut) "Mover" else "Colar") + " em uma pasta nova") { ask("Nova pasta", "Nova pasta") { n -> val d = File(s.dir!!, n); if (d.mkdir()) paste(d) else toast("Não deu para criar. Já existe uma pasta com esse nome?") } }
+            add(if (Area.cut) "Desistir de mover" else "Desistir de copiar") { Area.clear(); bar(screen) }
+        }
         fun choice(t: String, names: List<String>, now: Int, pick: (Int) -> Unit) {
             val sub = m.addSubMenu(t)
             names.forEachIndexed { i, n -> sub.add(1, i, i, n).setOnMenuItemClickListener { pick(i); true } }
@@ -1049,7 +1139,8 @@ class MainActivity : Activity() {
             add(if (prefs.getBoolean("digital", true)) "Não usar digital" else "Usar digital") { prefs.edit().putBoolean("digital", !prefs.getBoolean("digital", true)).apply() }
             add("Fechar pasta oculta") { Area.dropSecret(this); lock() }
         } else {
-            if (s.kindOf != "clean") add("Limpar o celular") { goClean() }
+            if (s.kindOf != "clean" && s.kindOf != "trash") add("Limpar o celular") { goClean() }
+            if (s.kindOf != "trash") add("Lixeira") { goTrash() }
             val more = m.addSubMenu("Configurações")
             fun set(t: String, run: () -> Unit) = more.add(t).setOnMenuItemClickListener { run(); true }
             set("Abrir ao conectar pendrive") { toggleAutoOpen() }.apply { isCheckable = true; isChecked = autoOpen() }
@@ -1196,6 +1287,8 @@ class MainActivity : Activity() {
         card("Arquivos inúteis", "Restos que os apps deixaram para trás.",
             listOf("Temporários e downloads pela metade" to temp, "Instaladores de apps já instalados" to apks, "Pastas vazias" to empty),
             "Apagar tudo em definitivo (${useless.size})", { wipeUseless(it) }, useless)
+        val trash = Lixeira.items(volumes())
+        card("Lixeira", "O que você apagou nos últimos ${Lixeira.DAYS} dias ainda ocupa espaço.", emptyList(), "Esvaziar a lixeira (${trash.size})", { emptyTrash() }, trash)
         body.addView(android.widget.ScrollView(this).apply { addView(col) })
     }
     private fun List<File>.still() = filter { File(it.path).exists() }
@@ -1227,7 +1320,7 @@ class MainActivity : Activity() {
     }.getOrDefault(false)
 
     override fun onKeyUp(code: Int, e: KeyEvent): Boolean {
-        if (code == KeyEvent.KEYCODE_MENU) { menu(title); return true }
+        if (code == KeyEvent.KEYCODE_MENU) { press(title); return true }
         return super.onKeyUp(code, e)
     }
 

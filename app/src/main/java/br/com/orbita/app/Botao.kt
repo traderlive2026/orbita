@@ -41,7 +41,10 @@ class Botao(a: Activity, forma: Forma, dica: String, private val run: () -> Unit
             Forma.MISTURAR -> { line(-10f, 6f, -5f, 6f, 5f, -6f, 10f, -6f); line(-10f, -6f, -5f, -6f, 5f, 6f, 10f, 6f); line(7f, -9f, 10f, -6f, 7f, -3f); line(7f, 3f, 10f, 6f, 7f, 9f) }
             Forma.REPETIR, Forma.REPETIR1 -> {
                 line(-10f, 1f, -10f, -5f, 9f, -5f); line(6f, -8.5f, 9.5f, -5f, 6f, -1.5f); line(10f, -1f, 10f, 5f, -9f, 5f); line(-6f, 8.5f, -9.5f, 5f, -6f, 1.5f)
-                if (forma == Forma.REPETIR1) word("1", 3f, 8f)
+                if (forma == Forma.REPETIR1) {
+                    p.style = Paint.Style.FILL; c.drawCircle(9f, -9f, 7.5f, p)
+                    p.color = BG; p.textSize = 11f; p.textAlign = Paint.Align.CENTER; p.isFakeBoldText = true; c.drawText("1", 9f, -5f, p)
+                }
             }
             Forma.LIVRETO -> { line(0f, -6f, 0f, 9f); line(0f, -6f, -4f, -8f, -11f, -8f, -11f, 7f, -4f, 7f, 0f, 9f); line(0f, -6f, 4f, -8f, 11f, -8f, 11f, 7f, 4f, 7f, 0f, 9f) }
             Forma.PAGINA -> { box(-7f, -10f, 7f, 10f); line(-3f, -4f, 3f, -4f); line(-3f, 0f, 3f, 0f); line(-3f, 4f, 3f, 4f) }

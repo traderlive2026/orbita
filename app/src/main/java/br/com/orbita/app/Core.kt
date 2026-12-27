@@ -48,7 +48,7 @@ object Core {
 
     /** O conteúdo de uma pasta, com uma consulta ao disco por item. Pastas grandes são lidas em paralelo. Nulo: sem acesso. */
     fun entries(dir: File, pool: java.util.concurrent.ExecutorService? = null): List<Entry>? {
-        val names = dir.list()?.filter { !it.startsWith(PART) } ?: return null
+        val names = dir.list()?.filter { !it.startsWith(PART) && it != Lixeira.NAME } ?: return null
         val base = dir.path.trimEnd(File.separatorChar) + File.separator
         if (pool == null || names.size < 300) return names.map { entry(base + it) }
         val step = (names.size + 3) / 4
