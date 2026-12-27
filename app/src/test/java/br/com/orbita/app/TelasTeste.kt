@@ -206,4 +206,74 @@ class TelasTeste {
         press(1000); assertEquals("soltou antes: é toque", 0 to 2, menu to tap)
         press(1600); assertEquals("segurou: só o menu", 1 to 2, menu to tap)
     }
+
+    private fun menuDe(a: MainActivity): android.view.Menu {
+        call(a, "menu", a.window.decorView); return org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().menu
+    }
+    private fun android.view.Menu.item(t: String): android.view.MenuItem = (0 until size()).map { getItem(it) }.first { it.title == t }
+
+    @Test fun menuNovoTrocaOModoEMostraOcultos() {
+        val dir = File(Data.root().apply { mkdirs() }, "Aulas").apply { mkdirs() }
+        File(dir, "a.pdf").writeText("a"); File(dir, "b.txt").writeText("b"); File(dir, ".segredo").writeText("c")
+        val a = main().get(); a.folder(dir); until("lista") { a.screen.items?.size == 2 }
+        val names = menuDe(a).let { m -> (0 until m.size()).map { m.getItem(it).title.toString() } }
+        assertEquals(listOf("Modo de exibir", "Ordenar por", "Mostrar arquivos ocultos", "Nova pasta", "Selecionar tudo", "Atualizar tela", "Limpar o celular", "Configurações"), names.filter { it != "Permitir acesso" })
+        assertEquals("sem escolha, PDF na pasta é estante", 3, field<Int>(a, "gridLook"))
+        for ((i, t) in listOf("Lista" to 0, "Ícones" to 4, "Miniaturas" to 3)) {
+            menuDe(a).item("Modo de exibir").subMenu!!.item(i).let { it.javaClass.getDeclaredMethod("invoke").apply { isAccessible = true }.invoke(it) }
+            until(i) { field<Int>(a, "gridLook") == t && a.screen.items != null }
+            assertTrue(menuDe(a).item("Modo de exibir").subMenu!!.item(i).isChecked)
+        }
+        val m = menuDe(a).item("Mostrar arquivos ocultos"); assertFalse(m.isChecked)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val click = m.javaClass.getDeclaredMethod("invoke").apply { isAccessible = true }; click.invoke(m)
+        until("ocultos") { a.screen.items?.size == 3 }
+        assertTrue(menuDe(a).item("Mostrar arquivos ocultos").isChecked)
+    }
+
+    @Test fun whatsappEhOPrimeiroDoCompartilhar() {
+        val pm = shadowOf(RuntimeEnvironment.getApplication().packageManager)
+        val send = android.content.IntentFilter(android.content.Intent.ACTION_SEND).apply { addCategory("android.intent.category.DEFAULT"); addDataType("*/*") }
+        for (n in listOf("com.outro/.Um", "br.com.cometa.app/.Envio", "com.whatsapp/.StatusActivity", "com.whatsapp/.ContactPicker")) {
+            val c = android.content.ComponentName.unflattenFromString(n)!!; pm.addActivityIfNotPresent(c); pm.addIntentFilterForActivity(c, send)
+        }
+        val a = main().get(); val f = File(Data.root().apply { mkdirs() }, "carta.pdf").apply { writeText("x") }
+        call(a, "send", listOf(f), true)
+        val l = texts(ShadowDialog.getLatestDialog().window!!.decorView).filter { it.isNotEmpty() }
+        assertEquals(listOf("Compartilhar", "carta.pdf", "WhatsApp", "Cometa", "Outros apps", "Abrir em outro app"), l)
+        fun row(v: android.view.View): android.view.View? = if (v.contentDescription == "WhatsApp") v else (v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { row(g.getChildAt(it)) } }
+        row(ShadowDialog.getLatestDialog().window!!.decorView)!!.performClick()
+        val i = shadowOf(a).nextStartedActivity
+        assertEquals("com.whatsapp.ContactPicker", i.component!!.className); assertEquals("application/pdf", i.type)
+        assertTrue(i.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+    }
+
+    @Test fun limparApagaSoAsCopias() {
+        val root = Data.root().apply { mkdirs() }; val d = File(root, "Filmes").apply { mkdirs() }
+        val x = File(d, "x.mp4").apply { writeText("igual"); setLastModified(1_000_000) }; val y = File(d, "y.mp4").apply { writeText("igual"); setLastModified(2_000_000) }
+        val t = File(d, "z.crdownload").apply { writeText("meio"); setLastModified(1_000_000) }
+        Index.paths = listOf(x.path, y.path); Robolectric.buildContentProvider(Index::class.java).create(ProviderInfo().apply { authority = "media" })
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        val a = main().get(); call(a, "goClean")
+        fun shown() = texts(field<android.widget.FrameLayout>(a, "body"))
+        until("busca") { shown().any { it.startsWith("Apagar todas as cópias (1)") } }
+        assertTrue(shown().any { it == "Vídeos repetidos" }); assertTrue(shown().any { it.startsWith("Apagar tudo em definitivo (1)") })
+        fun find(v: android.view.View, s: String): android.view.View? {
+            if (v is android.widget.TextView && v.text.toString().startsWith(s)) return v
+            return (v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { find(g.getChildAt(it), s) } }
+        }
+        fun press(s: String) { find(field<android.widget.FrameLayout>(a, "body"), s)!!.performClick() }
+        press("Apagar todas"); assertTrue("apagou sem confirmar", y.exists())
+        (ShadowDialog.getLatestDialog() as android.app.AlertDialog).getButton(-1).performClick()
+        until("copias") { !y.exists() && !field<Boolean>(a, "busy") }; assertTrue(x.exists()); assertTrue(t.exists())
+        press("Apagar tudo em"); (ShadowDialog.getLatestDialog() as android.app.AlertDialog).getButton(-1).performClick()
+        until("inuteis") { !t.exists() && !field<Boolean>(a, "busy") }; assertTrue(x.exists())
+        assertTrue(shown().any { it.startsWith("Nada para limpar") })
+    }
+
+    @Test fun abreEmSepiaETrocaACor() {
+        val a = main().get(); val l = Leitor(a, File("nada.pdf"), 0, false, { _, _ -> }, {}, {})
+        assertEquals(Leitor.Tom.SEPIA, l.tom); val ink = field<android.graphics.Paint>(l, "ink"); assertNotNull(ink.colorFilter)
+        l.tom = Leitor.Tom.CLARO; assertNull(ink.colorFilter); l.close()
+    }
 }
