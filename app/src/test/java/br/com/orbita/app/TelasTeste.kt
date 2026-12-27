@@ -171,4 +171,39 @@ class TelasTeste {
         assertTrue(ends("file:///data/data/br.com.orbita.app/files/cofre/foto.jpg"))
         assertTrue(ends("content://br.com.orbita.app.arquivos/data/x.pdf"))
     }
+
+    private fun texts(v: android.view.View): List<String> = when (v) {
+        is android.widget.TextView -> listOf(v.text.toString()); is android.view.ViewGroup -> (0 until v.childCount).flatMap { texts(v.getChildAt(it)) }; else -> emptyList()
+    }
+
+    @Test fun opcoesNaOrdemPedida() {
+        val a = main().get(); val f = File(a.cacheDir, "carta.pdf").apply { writeText("x") }
+        call(a, "held", f)
+        val l = texts(ShadowDialog.getLatestDialog().window!!.decorView).filter { it.isNotEmpty() }
+        assertEquals("carta.pdf", l[0]); assertEquals(listOf("Compartilhar", "Apagar"), l.subList(2, 4)); assertTrue("Selecionar vários" in l)
+        assertTrue("segurar não deve marcar nada", field<Set<File>>(a, "selected").isEmpty())
+        // Com um já marcado, segurar outro junta os dois.
+        call(a, "toggle", f); call(a, "held", File(a.cacheDir, "outra.pdf"))
+        assertEquals(2, field<Set<File>>(a, "selected").size); assertEquals("2 itens", texts(ShadowDialog.getLatestDialog().window!!.decorView).first { it.isNotEmpty() })
+        assertEquals(android.view.View.VISIBLE, field<android.view.View>(a, "opts").visibility)
+        assertEquals("a barra de baixo voltou", android.view.View.GONE, field<android.view.View>(a, "actions").visibility)
+    }
+
+    @Test fun segurarAbreESoltarAntesSoToca() {
+        val a = main().get(); val g = GridView(a); var menu = 0; var tap = 0
+        g.adapter = android.widget.ArrayAdapter(a, android.R.layout.simple_list_item_1, listOf("um", "dois"))
+        g.hold { menu++ }; g.setOnItemClickListener { _, _, _, _ -> tap++ }
+        a.setContentView(g); shadowOf(Looper.getMainLooper()).idle()
+        fun press(ms: Long) {
+            val t = android.os.SystemClock.uptimeMillis()
+            fun send(k: Int) = android.view.MotionEvent.obtain(t, android.os.SystemClock.uptimeMillis(), k, 20f, 20f, 0).let { g.dispatchTouchEvent(it); it.recycle() }
+            send(android.view.MotionEvent.ACTION_DOWN); while (android.os.SystemClock.uptimeMillis() < t + ms) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(10)) }; send(android.view.MotionEvent.ACTION_UP)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+        }
+        // Sem isto a animação do ícone adianta o relógio do simulador.
+        org.robolectric.shadows.ShadowChoreographer.setPaused(true)
+        press(100); assertEquals(0 to 1, menu to tap)
+        press(1000); assertEquals("soltou antes: é toque", 0 to 2, menu to tap)
+        press(1600); assertEquals("segurou: só o menu", 1 to 2, menu to tap)
+    }
 }
