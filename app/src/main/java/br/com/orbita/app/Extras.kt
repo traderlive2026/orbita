@@ -69,7 +69,7 @@ object Limpeza {
                 if (e.isDirectory) {
                     if (depth == 0 && e.name.equals("Android", true)) continue
                     if (e.name == ".thumbnails") { walk(e, depth + 1, true); continue }
-                    if (e.name.startsWith(".") || depth > 30) continue
+                    if (Core.veiled(e.name) || depth > 30) continue
                     // As pastas da raiz (Músicas, Documentos…) ficam, mesmo vazias. O que é de hoje também.
                     if (depth > 0 && e.lastModified() < old && File(e.path).list()?.isEmpty() == true) empty += e else walk(e, depth + 1, minis)
                 } else if (e.lastModified() < old && !e.name.startsWith(".") && (if (minis) kindOf(e.name) == Kind.IMAGE else e.length() == 0L || e.name.substringAfterLast('.', "").lowercase() in LEFT)) temp += e

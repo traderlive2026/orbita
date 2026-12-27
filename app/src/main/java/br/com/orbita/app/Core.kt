@@ -59,6 +59,13 @@ object Core {
         } catch (e: Exception) { names.map { entry(base + it) } }
     }
 
+    // Pasta de trabalho que o sistema larga em Downloads ("downloaded_apex"): não é da pessoa, então conta como oculta.
+    private val APEX = Regex("downloa[a-z]*[_-]?apex", RegexOption.IGNORE_CASE)
+    /** O que só aparece com "Mostrar arquivos ocultos" marcado. */
+    fun veiled(name: String) = name.startsWith(".") || (name.endsWith("apex", true) && APEX.matches(name))
+    /** Um arquivo comum dentro de uma pasta oculta também está oculto. */
+    fun veiledPath(path: String) = path.split('/').any { it.isNotEmpty() && veiled(it) }
+
     /** Pastas primeiro; depois por nome, data ou tamanho. Tudo na memória. */
     fun <T : File> order(l: List<T>, by: String?, hidden: Boolean): List<T> {
         val c: Comparator<File> = when (by) {
@@ -66,7 +73,7 @@ object Core {
             "tamanho" -> compareByDescending { it.length() }
             else -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
         }
-        return l.filter { hidden || !it.name.startsWith(".") }.sortedWith(compareBy<File> { !it.isDirectory }.then(c))
+        return l.filter { hidden || !veiled(it.name) }.sortedWith(compareBy<File> { !it.isDirectory }.then(c))
     }
 
     /** As duas listas mostram a mesma coisa? Evita redesenhar a tela à toa. */

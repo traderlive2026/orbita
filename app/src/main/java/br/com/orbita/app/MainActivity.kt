@@ -108,7 +108,8 @@ class MainActivity : Activity() {
             override fun onScaleBegin(d: ScaleGestureDetector): Boolean { total = 1f; done = false; return true }
             override fun onScale(d: ScaleGestureDetector): Boolean {
                 total *= d.scaleFactor
-                if (!done && total < .72f) { done = true; openSecret() }
+                // Juntar ou afastar os dois dedos: os dois jeitos pedem a senha da pasta oculta.
+                if (!done && (total < .72f || total > 1.4f)) { done = true; openSecret() }
                 return true
             }
         })
@@ -417,7 +418,7 @@ class MainActivity : Activity() {
         // Pendrive recém-conectado pode levar um instante para responder.
         if (raw == null && d.path in roots) for (i in 1..8) { Thread.sleep(350); raw = Core.entries(d, stat); if (raw != null) break }
         if (raw == null) dirs.remove(d.path)
-        else if (!secret) { dirs.put(d.path, raw); counts[d.path] = raw.count { dotted() || !it.name.startsWith(".") } }
+        else if (!secret) { dirs.put(d.path, raw); counts[d.path] = raw.count { dotted() || !Core.veiled(it.name) } }
         return Core.order(raw ?: emptyList(), prefs.getString("ordem", "nome"), dotted() || secret)
     }
 
@@ -432,7 +433,7 @@ class MainActivity : Activity() {
             for (d in subs) {
                 if (my != seq) return@execute
                 val raw = Core.entries(d) ?: continue
-                dirs.put(d.path, raw); counts[d.path] = raw.count { dotted() || !it.name.startsWith(".") }
+                dirs.put(d.path, raw); counts[d.path] = raw.count { dotted() || !Core.veiled(it.name) }
             }
             main.post { if (my == seq) (grid?.adapter as? BaseAdapter)?.notifyDataSetChanged() }
         }
@@ -543,7 +544,7 @@ class MainActivity : Activity() {
         small.execute {
             val byKind = Data.all(this, null).groupBy { kind(it) }
             fun info(l: List<File>?) = if (l == null) "0" else "${Core.size(l.sumOf { it.length() })} (${l.size})"
-            val d = Data.downloads().list()?.count { !it.startsWith(".") }
+            val d = Data.downloads().list()?.count { dotted() || !Core.veiled(it) }
             val infos = mapOf(1 to (d?.let { Core.items(it) } ?: " "), 3 to info(byKind[Kind.IMAGE]), 4 to info(byKind[Kind.AUDIO]),
                 5 to info(byKind[Kind.VIDEO]), 6 to info(byKind[Kind.DOC]), 7 to "${launchable().size} apps")
             main.post {
@@ -635,6 +636,12 @@ class MainActivity : Activity() {
     /** O "Modo de exibir" escolhido: 0 lista, 1 ícones, 2 miniaturas; -1 enquanto não escolheu. */
     private fun mode() = prefs.getInt("exibir", -1)
 
+    /** Colunas da lista: uma só enquanto tudo cabe na tela; com muitos arquivos, a tela larga usa mais. */
+    private fun rows(n: Int): Int {
+        val c = resources.configuration
+        return if (n * 68 * maxOf(1f, c.fontScale) <= c.screenHeightDp - 110) 1 else maxOf(1, c.screenWidthDp / 420)
+    }
+
     private fun show(l: List<File>) {
         if (selected.isNotEmpty()) selected.retainAll(l.toSet())
         val s = screen
@@ -646,7 +653,7 @@ class MainActivity : Activity() {
         // A mesma tela, do mesmo jeito: troca só o conteúdo, sem remontar a lista nem perder o lugar.
         val now = grid
         if (now != null && gridOf === s && gridLook == look && l.isNotEmpty() && now.isAttachedToWindow) {
-            files = l; (now.adapter as BaseAdapter).notifyDataSetChanged(); return
+            files = l; if (look == 0) now.numColumns = rows(l.size); (now.adapter as BaseAdapter).notifyDataSetChanged(); return
         }
         files = l; body.removeAllViews()
         if (l.isEmpty()) {
@@ -658,7 +665,7 @@ class MainActivity : Activity() {
             body.addView(note(t)); grid = null; return
         }
         val g = GridView(this).apply {
-            numColumns = if (look == 1) columns(120) else if (look == 2) maxOf(2, resources.configuration.screenWidthDp / 190) else if (look == 3) columns(128) else if (look == 4) columns(96) else maxOf(1, resources.configuration.screenWidthDp / 420)
+            numColumns = if (look == 1) columns(120) else if (look == 2) maxOf(2, resources.configuration.screenWidthDp / 190) else if (look == 3) columns(128) else if (look == 4) columns(96) else rows(l.size)
             setPadding(dp(6), dp(6), dp(6), dp(6)); clipToPadding = false; verticalSpacing = dp(4); horizontalSpacing = dp(4); selector = focusable()
             setDrawSelectorOnTop(true); selector.alpha = 110
         }
@@ -683,7 +690,7 @@ class MainActivity : Activity() {
         if (asked.add(p)) ahead.execute {
             try {
                 if (r.path != p) return@execute
-                val n = counts[p] ?: (runCatching { File(p).list() }.getOrNull()?.count { all || !it.startsWith(".") } ?: 0).also { counts[p] = it }
+                val n = counts[p] ?: (runCatching { File(p).list() }.getOrNull()?.count { all || !Core.veiled(it) } ?: 0).also { counts[p] = it }
                 main.post { if (r.path == p) r.info.text = Core.items(n) }
             } finally { asked.remove(p) }
         }
@@ -898,7 +905,9 @@ class MainActivity : Activity() {
             val into = vault
             val picking = screen.kindOf == "pick"
             work("Ocultando", "Guardado em $SECOND", { if (picking && screen.kindOf == "pick") onBackPressed() }) { changed, moved ->
-                for (f in l) { val old = leaves(f); old.forEach { Minis.forget(minis, it) }; try { into.hide(f, moved) } finally { changed += old } }
+                for (f in l) { val old = leaves(f); old.forEach { Minis.forget(minis, it) }; try { into.hide(f, moved) } finally { changed += old; Data.erase(applicationContext, old) } }
+                // Nem no que estava copiado para colar, nem na barra da música.
+                main.post { Area.files = Area.files.filter { File(it.path).exists() }; if (Som.list.any { p -> p.file != null && !File(p.file.path).exists() }) Som.stop() }
             }
         }
         val ask = {

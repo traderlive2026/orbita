@@ -18,6 +18,10 @@ object Data {
     private val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     fun changed(l: List<File>) { for (f in l) if (File(f.path).exists()) gone.remove(f.absolutePath) else gone.add(f.absolutePath) }
 
+    /** O arquivo foi para a pasta com senha: sai do índice do Android agora, sem esperar a próxima varredura. */
+    @Suppress("DEPRECATION")
+    fun erase(c: Context, l: List<File>) { for (f in l) if (!File(f.path).exists()) runCatching { c.contentResolver.delete(MediaStore.Files.getContentUri("external"), MediaStore.MediaColumns.DATA + "=?", arrayOf(f.absolutePath)) } }
+
     /**
      * Tudo de um tipo, pelo índice do Android. Do mais novo para o mais velho.
      * Tamanho e data vêm do próprio índice: o disco só é consultado nos poucos casos em que o índice não diz se é pasta.
@@ -32,7 +36,7 @@ object Data {
                 while (out.size < limit && q.moveToNext()) {
                     val path = q.getString(0) ?: continue
                     val name = path.substringAfterLast('/')
-                    if (name.startsWith(".")) continue
+                    if (Core.veiledPath(path)) continue
                     val k = kindOf(name)
                     if (want != null && k != want) continue
                     if (path in gone && !File(path).exists()) continue
