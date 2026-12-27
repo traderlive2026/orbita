@@ -62,7 +62,7 @@ class Vista(private val a: Activity, private val grid: GridView) {
 
     private fun cell(e: Entry): View = LinearLayout(a).apply {
         background = a.focusable(if (marked(e.key)) 0xFF3A3115.toInt() else 0, 12)
-        val picture = ImageView(a).apply { setImageResource(e.icon); tag = e.key }
+        val picture = ImageView(a).apply { if (e.icon == 0) setImageBitmap(Arte.icon(a, e.name, false, a.dp(if (mode == 2) 128 else 60))) else setImageResource(e.icon); tag = e.key }
         if (mode == 0) {
             gravity = Gravity.CENTER_VERTICAL; setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6))
             addView(picture, LinearLayout.LayoutParams(a.dp(48), a.dp(48)))
@@ -107,7 +107,4 @@ class Vista(private val a: Activity, private val grid: GridView) {
     fun close() { pool.shutdownNow() }
 }
 
-fun iconFor(name: String, folder: Boolean): Int = if (folder) R.drawable.t_folder else when (kind(java.io.File(name))) {
-    Kind.IMAGE -> R.drawable.t_img; Kind.VIDEO -> R.drawable.t_vid; Kind.AUDIO -> R.drawable.t_aud
-    Kind.DOC -> R.drawable.t_doc; Kind.APK -> R.drawable.t_app; else -> R.drawable.t_file
-}
+fun iconFor(name: String, folder: Boolean): Int = if (folder) R.drawable.t_folder else 0   // 0: a Arte desenha conforme o formato

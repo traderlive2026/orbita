@@ -14,6 +14,10 @@ object Data {
     fun root(): File = Environment.getExternalStorageDirectory()
     fun downloads() = File(root(), Environment.DIRECTORY_DOWNLOADS)
 
+    /** Apagados ou movidos há pouco: o índice do Android ainda os mostra por alguns instantes. */
+    private val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    fun changed(l: List<File>) { for (f in l) if (File(f.path).exists()) gone.remove(f.absolutePath) else gone.add(f.absolutePath) }
+
     /**
      * Tudo de um tipo, pelo índice do Android. Do mais novo para o mais velho.
      * Tamanho e data vêm do próprio índice: o disco só é consultado nos poucos casos em que o índice não diz se é pasta.
@@ -31,6 +35,7 @@ object Data {
                     if (name.startsWith(".")) continue
                     val k = kindOf(name)
                     if (want != null && k != want) continue
+                    if (path in gone && !File(path).exists()) continue
                     // As pastas ficam no índice sem tipo. Sem tipo e sem extensão conhecida: pergunta ao disco.
                     if (q.isNull(3) && k == Kind.OTHER && !File(path).isFile) continue
                     val size = if (q.isNull(1)) 0L else q.getLong(1)
@@ -60,9 +65,49 @@ object Data {
                 try { r.setDataSource(f.path); r.frameAtTime?.let { b -> val s = size.toFloat() / maxOf(b.width, b.height)
                     Bitmap.createScaledBitmap(b, maxOf(1, (b.width * s).toInt()), maxOf(1, (b.height * s).toInt()), true) } } finally { r.release() }
             }
+            Kind.DOC -> if (f.extension.lowercase() == "pdf") pdfCover(f, size) else if (f.extension.lowercase() == "epub") epubCover(f, size) else null
+            Kind.AUDIO -> MediaMetadataRetriever().let { r -> try { r.setDataSource(f.path); r.embeddedPicture?.let { decode(it, size) } } finally { r.release() } }
             else -> null
         }
     }.getOrNull()
+
+    fun decode(b: ByteArray, size: Int): Bitmap? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeByteArray(b, 0, b.size, o)
+        if (o.outWidth <= 0) return null
+        return BitmapFactory.decodeByteArray(b, 0, b.size, BitmapFactory.Options().apply { inSampleSize = Core.sample(o.outWidth, o.outHeight, size) })
+    }
+
+    /** A primeira página, pequena. */
+    private fun pdfCover(f: File, size: Int): Bitmap? = ParcelFileDescriptor.open(File(f.path), ParcelFileDescriptor.MODE_READ_ONLY).use { d -> PdfRenderer(d).use { r -> r.openPage(0).use { p ->
+        val s = size.toFloat() / maxOf(p.width, p.height)
+        Bitmap.createBitmap(maxOf(1, (p.width * s).toInt()), maxOf(1, (p.height * s).toInt()), Bitmap.Config.ARGB_8888).apply { eraseColor(-1); p.render(this, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) }
+    } } }
+
+    /** A capa que vem dentro do livro. */
+    private fun epubCover(f: File, size: Int): Bitmap? = java.util.zip.ZipFile(f.path).use { z ->
+        val e = Core.cover(z.entries().toList().filter { it.size < 12_000_000 }.map { it.name to it.size }) ?: return null
+        decode(z.getInputStream(z.getEntry(e)).use { it.readBytes() }, size)
+    }
+
+    class About(val title: String?, val artist: String?, val album: String?, val art: Bitmap?)
+    fun about(c: Context, p: Peca): About = runCatching {
+        val r = MediaMetadataRetriever()
+        try {
+            if (p.file != null) r.setDataSource(p.file.path) else r.setDataSource(c, p.uri)
+            fun t(k: Int) = r.extractMetadata(k)?.trim()?.takeIf { it.isNotEmpty() }
+            About(t(MediaMetadataRetriever.METADATA_KEY_TITLE), t(MediaMetadataRetriever.METADATA_KEY_ARTIST), t(MediaMetadataRetriever.METADATA_KEY_ALBUM), r.embeddedPicture?.let { decode(it, 700) })
+        } finally { r.release() }
+    }.getOrDefault(About(null, null, null, null))
+
+    /** "3:45 · Artista", para a lista de músicas e vídeos. */
+    fun length(f: File): String = runCatching {
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(f.path)
+            val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+            listOfNotNull(clock(ms).takeIf { ms > 0 }, if (kind(f) == Kind.AUDIO) r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()?.takeIf { it.isNotEmpty() } else null).joinToString(" · ")
+        } finally { r.release() }
+    }.getOrDefault("")
 
     /** O caminho curto do Android 10 em diante: aproveita a miniatura que a câmera já grava dentro da foto, quando serve. */
     private fun quick(f: File, size: Int): Bitmap? = if (android.os.Build.VERSION.SDK_INT < 29) null else runCatching {
@@ -78,8 +123,7 @@ object Data {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(f.path, o)
         if (o.outWidth <= 0) return null
-        var s = 1
-        while (maxOf(o.outWidth, o.outHeight) / (s * 2) >= size) s *= 2
+        val s = Core.sample(o.outWidth, o.outHeight, size)
         val b = BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = s }) ?: return null
         val turn = runCatching {
             when (android.media.ExifInterface(f.path).getAttributeInt("Orientation", 1)) { 3 -> 180f; 6 -> 90f; 8 -> 270f; else -> 0f }
@@ -87,14 +131,6 @@ object Data {
         return if (turn == 0f) b else Bitmap.createBitmap(b, 0, 0, b.width, b.height, android.graphics.Matrix().apply { postRotate(turn) }, true)
     }
 
-    fun pdfPage(f: File, page: Int, width: Int): Pair<Bitmap, Int>? = runCatching {
-        ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { d -> PdfRenderer(d).use { r ->
-            r.openPage(page).use { p ->
-                val b = Bitmap.createBitmap(width, maxOf(1, width * p.height / p.width), Bitmap.Config.ARGB_8888)
-                b.eraseColor(-1); p.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY); b to r.pageCount
-            }
-        } }
-    }.getOrNull()
 }
 
 /**

@@ -90,6 +90,8 @@ class Nuvem : Activity() {
         home()
     }
 
+    override fun onStart() { super.onStart(); Area.shown() }
+    override fun onStop() { super.onStop(); Area.hidden(this) }
     override fun onDestroy() { super.onDestroy(); vista.close() }
 
     private var accounts: List<Conta> = emptyList()
@@ -121,8 +123,9 @@ class Nuvem : Activity() {
         }
         val it = items.getOrNull(i) ?: return
         if (selected.isNotEmpty()) toggle(it)
-        else if (it.folder) { trail.add(p); load(it.path) }
-        else AlertDialog.Builder(this).setTitle(it.name).setItems(arrayOf("Baixar para o aparelho", "Marcar")) { _, w -> if (w == 0) download(listOf(it)) else toggle(it) }.show()
+        else if (it.folder) load(it.path) { trail.add(p) }
+        else AlertDialog.Builder(this).setTitle(it.name).setItems((if (Core.viewable(it.name)) listOf("Abrir") else emptyList<String>()).plus(listOf("Baixar para o aparelho", "Marcar")).toTypedArray()) { d, w ->
+            when ((d as AlertDialog).listView.getItemAtPosition(w)) { "Abrir" -> open(it); "Marcar" -> toggle(it); else -> download(listOf(it)) } }.show()
     }
 
     // ---------- marcar, copiar, mover, apagar ----------
@@ -185,6 +188,12 @@ class Nuvem : Activity() {
                 if (cut) { if (!f.deleteRecursively()) throw IOException("Foi enviado, mas o original de ${f.name} não pôde ser apagado"); old.forEach { scan(it) } }
             }
         }
+    }
+
+    /** Abre sem guardar cópia em Downloads. */
+    private fun open(i: Dav.Item) {
+        val d = dav ?: return; var f: File? = null
+        work("Abrindo", "", { f?.let { Viewer.show(this, listOf(Peca(it)), 0, false) } }) { f = d.fetch(i, Temp.fresh(this)) }
     }
 
     private fun download(l: List<Dav.Item>) {
@@ -270,7 +279,11 @@ class Nuvem : Activity() {
             val error = runCatching(job).exceptionOrNull()
             runOnUiThread {
                 busy = false; window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                if (isDestroyed) return@runOnUiThread
+                if (isDestroyed) {
+                    // A tela já fechou: avisa mesmo assim como terminou.
+                    if (done.isNotEmpty()) Toast.makeText(applicationContext, if (error == null) done else "Não terminou: ${error.message ?: "confira a internet"}", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
                 wait.dismiss()
                 if (error == null) { if (done.isNotEmpty()) toast(done); after() }
                 else AlertDialog.Builder(this).setTitle("Não deu").setMessage(error.message ?: "Confira a internet e tente de novo").setPositiveButton("OK", null).show()
@@ -278,14 +291,15 @@ class Nuvem : Activity() {
         }.start()
     }
 
-    private fun scan(f: File) = MediaScannerConnection.scanFile(applicationContext, arrayOf(f.absolutePath), null, null)
+    private fun scan(f: File) {
+        if (Core.inside(f, filesDir)) return   // o que é oculto não passa pela galeria
+        Data.changed(listOf(f)); MediaScannerConnection.scanFile(applicationContext, arrayOf(f.absolutePath), null, null)
+    }
 
     private fun save(uris: List<Uri>) = work("Baixando", "Salvo em Downloads/Órbita") {
         val dir = inbox().apply { mkdirs() }
         for (u in uris) {
-            val f = Core.free(dir, details(u).first)
-            try { contentResolver.openInputStream(u)!!.use { i -> f.outputStream().use { i.copyTo(it, 1 shl 16) } } }
-            catch (e: Exception) { f.delete(); throw e }
+            val f = Core.staged(dir, details(u).first) { t -> contentResolver.openInputStream(u)!!.use { i -> t.outputStream().use { i.copyTo(it, 1 shl 16) } } }
             scan(f)
         }
     }
@@ -334,10 +348,11 @@ class Nuvem : Activity() {
             connect(Conta(c.tipo, c.servidor, c.usuario, pin = print), pass, keep)
         }
 
-    private fun load(to: String) {
+    /** O caminho de volta só muda depois que a pasta abriu mesmo. */
+    private fun load(to: String, opened: () -> Unit = {}) {
         val d = dav ?: return
         var l: List<Dav.Item> = emptyList()
-        work("Abrindo", "", { selected.clear(); items = l; path = to; show() }) { l = d.list(to) }
+        work("Abrindo", "", { opened(); selected.clear(); items = l; path = to; show() }) { l = d.list(to) }
     }
 
     private fun show() {
@@ -398,7 +413,7 @@ class Nuvem : Activity() {
         when {
             busy -> {}
             selected.isNotEmpty() -> { selected.clear(); show() }
-            trail.isNotEmpty() -> load(trail.removeAt(trail.size - 1))
+            trail.isNotEmpty() -> load(trail.last()) { trail.removeAt(trail.size - 1) }
             path != null -> home()
             else -> super.onBackPressed()
         }

@@ -33,7 +33,29 @@ object Limpeza {
 }
 
 object Zip {
-    private fun open(f: File): ZipFile = runCatching { ZipFile(f).also { z -> z.entries().toList() } }
+    /** Algum arquivo do ZIP pede senha? Lê só o índice, que fica no fim do arquivo. */
+    private fun locked(f: File): Boolean = runCatching {
+        java.io.RandomAccessFile(f, "r").use { r ->
+            fun bytes(at: Long, n: Int) = ByteArray(n).also { r.seek(at); r.readFully(it) }
+            fun ByteArray.u2(i: Int) = (this[i].toInt() and 255) or ((this[i + 1].toInt() and 255) shl 8)
+            fun ByteArray.u4(i: Int) = u2(i).toLong() or (u2(i + 2).toLong() shl 16)
+            val n = minOf(r.length(), 65_557L).toInt()
+            val tail = bytes(r.length() - n, n)
+            val end = (n - 22 downTo 0).first { tail.u4(it) == 0x06054b50L }
+            val size = tail.u4(end + 12); val at = tail.u4(end + 16)
+            // ZIP gigante (mais de 4 GB): olha só o primeiro arquivo.
+            if (at == 0xFFFFFFFFL || size > 64L shl 20) return@use bytes(0, 8).u2(6) and 1 == 1
+            val index = bytes(at, size.toInt())
+            var i = 0
+            while (i + 46 <= index.size && index.u4(i) == 0x02014b50L) {
+                if (index.u2(i + 8) and 1 == 1) return@use true
+                i += 46 + index.u2(i + 28) + index.u2(i + 30) + index.u2(i + 32)
+            }
+            false
+        }
+    }.getOrDefault(false)
+
+    private fun open(f: File): ZipFile = if (locked(f)) throw IOException("ZIP com senha não é suportado") else runCatching { ZipFile(f).also { z -> z.entries().toList() } }
         .getOrElse { runCatching { ZipFile(f, Charset.forName("IBM437")) }.getOrElse { throw IOException("Este ZIP está com defeito") } }
 
     /** Extrai para uma pasta nova ao lado. Se algo falhar, a pasta incompleta é apagada. */
@@ -41,9 +63,8 @@ object Zip {
         open(zip).use { z ->
             val all = z.entries().toList()
             if (all.sumOf { maxOf(it.size, 0L) } > dir.usableSpace) throw IOException("Falta espaço")
-            val to = Core.free(dir, zip.nameWithoutExtension.trimStart('.').ifEmpty { "arquivos" })
-            if (!to.mkdirs()) throw IOException("Não deu para criar a pasta")
-            try {
+            return Core.staged(dir, zip.nameWithoutExtension.trimStart('.').ifEmpty { "arquivos" }) { to ->
+                if (!to.mkdirs()) throw IOException("Não deu para criar a pasta")
                 for (e in all) {
                     val f = File(to, e.name)
                     // Um nome com "../" não pode escrever fora da pasta.
@@ -58,17 +79,21 @@ object Zip {
                         } }
                     } catch (x: java.util.zip.ZipException) { throw IOException("Não deu para extrair. ZIP com senha não é suportado.") }
                 }
-            } catch (x: Exception) { to.deleteRecursively(); throw x }
-            return to
+            }
         }
     }
 
+    /** "Fotos 12.05" é uma pasta, não um arquivo com final ".05"; e um ZIP não pode nascer escondido por um ponto. */
+    private fun name(files: List<File>): String {
+        val one = files.singleOrNull() ?: return "Arquivos"
+        return (if (one.isDirectory) one.name else one.nameWithoutExtension.ifEmpty { one.name }).trimStart('.').ifEmpty { "Arquivos" }
+    }
+
     fun compress(files: List<File>, dir: File, moved: (Long) -> Unit = {}): File {
-        val out = Core.free(dir, (files.singleOrNull()?.nameWithoutExtension ?: "Arquivos") + ".zip")
-        try {
+        return Core.staged(dir, name(files) + ".zip") { out ->
             ZipOutputStream(out.outputStream().buffered(1 shl 16)).use { z ->
                 fun add(f: File, name: String) {
-                    if (f == out) return
+                    if (f.name.startsWith(Core.PART)) return
                     if (f.isDirectory) {
                         z.putNextEntry(ZipEntry("$name/")); z.closeEntry()
                         for (k in f.listFiles() ?: throw IOException("Sem acesso a ${f.name}")) add(k, "$name/${k.name}")
@@ -81,7 +106,6 @@ object Zip {
                 val used = HashSet<String>()
                 for (f in files) { var n = f.name; var i = 2; while (!used.add(n)) n = "${i++} ${f.name}"; add(f, n) }
             }
-        } catch (e: Exception) { out.delete(); throw e }
-        return out
+        }
     }
 }

@@ -225,21 +225,20 @@ class Dav(server: String, private val user: String, private val password: String
         request("MOVE", item.path, listOf("Destination: ${url(child(parent, name, item.folder))}", "Overwrite: F"), into = ByteArrayOutputStream())
     }
 
+    private fun local(item: Item) = item.name.replace('/', '_').trimStart('.').ifEmpty { "arquivo" }
+
     /** Baixa um arquivo ou uma pasta inteira para o aparelho. */
-    fun fetch(item: Item, dir: File, moved: (Long) -> Unit = {}): File {
-        val name = item.name.replace('/', '_').trimStart('.').ifEmpty { "arquivo" }
-        val f = Core.free(dir, name)
+    fun fetch(item: Item, dir: File, moved: (Long) -> Unit = {}): File = Core.staged(dir, local(item)) { pull(item, it, moved) }
+
+    private fun pull(item: Item, f: File, moved: (Long) -> Unit) {
         if (item.folder) {
-            if (!f.mkdirs()) throw IOException("Não deu para criar a pasta $name")
-            for (k in list(item.path)) fetch(k, f, moved)
-            return f
+            if (!f.mkdirs()) throw IOException("Não deu para criar a pasta ${item.name}")
+            for (k in list(item.path)) pull(k, Core.free(f, local(k)), moved)
+            return
         }
-        try {
-            f.outputStream().use { download(item.path, it) }
-            if (f.length() != item.size) throw IOException("O download de ${item.name} ficou incompleto")
-        } catch (e: Exception) { f.delete(); throw e }
+        f.outputStream().use { download(item.path, it) }
+        if (f.length() != item.size) throw IOException("O download de ${item.name} ficou incompleto")
         moved(f.length())
-        return f
     }
 
     /** Envia um arquivo ou uma pasta inteira. Só volta sem erro se o tamanho no servidor conferir. */

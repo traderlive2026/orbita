@@ -19,6 +19,8 @@ class Gdrive(private val web: Web) {
         val google get() = mime.startsWith("application/vnd.google-apps.") && !folder
     }
     class Answer(val code: Int, val text: String, val location: String?)
+    /** O Google respondeu, mas negou o pedido. */
+    class Refused(val code: Int, message: String) : IOException(message)
     /** Um pedido à internet. Trocado nos testes. */
     interface Web {
         fun send(method: String, url: String, json: String? = null, from: InputStream? = null, length: Long = 0, into: OutputStream? = null): Answer
@@ -29,6 +31,9 @@ class Gdrive(private val web: Web) {
         private const val API = "https://www.googleapis.com/drive/v3/files"
         private const val UP = "https://www.googleapis.com/upload/drive/v3/files"
         private const val FIELDS = "id,name,mimeType,size,thumbnailLink"
+
+        fun skippedText(l: List<String>) = "O resto foi baixado. O Google não deixa baixar estes itens, que continuam no Drive:\n\n" +
+            l.take(10).joinToString("\n") + if (l.size > 10) "\n…e mais ${l.size - 10}" else ""
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
@@ -41,7 +46,7 @@ class Gdrive(private val web: Web) {
     private fun check(a: Answer) {
         if (a.code in 200..299) return
         val why = runCatching { JSONObject(a.text).getJSONObject("error").getString("message") }.getOrNull()
-        throw IOException(if (a.code == 403 && why?.contains("has not been used") == true) "Falta ativar a API do Drive no cadastro do Google" else "O Google respondeu ${a.code}" + (why?.let { ": $it" } ?: ""))
+        throw Refused(a.code, if (a.code == 403 && why?.contains("has not been used") == true) "Falta ativar a API do Drive no cadastro do Google" else "O Google respondeu ${a.code}" + (why?.let { ": $it" } ?: ""))
     }
 
     private fun item(o: JSONObject, parent: String) = Item(o.getString("id"), o.optString("name", "arquivo"), o.optString("mimeType"), o.optString("size", "0").toLongOrNull() ?: 0, parent, o.optString("thumbnailLink"))
@@ -99,23 +104,34 @@ class Gdrive(private val web: Web) {
         for (k in kids) if (k.folder) copyTree(k, made) else copy(k, made)
     }
 
-    /** Baixa um arquivo ou uma pasta inteira para dentro de uma pasta do aparelho, sem escrever por cima. */
-    fun download(it: Item, dir: File, moved: (Long) -> Unit = {}): File {
-        var name = it.name.replace('/', '_').replace('\u0000', '_').trimStart('.').ifEmpty { "arquivo" }
+    private fun local(it: Item): String {
+        val name = it.name.replace('/', '_').replace('\u0000', '_').trimStart('.').ifEmpty { "arquivo" }
+        return if (it.google && !name.endsWith(".pdf", true)) "$name.pdf" else name
+    }
+
+    /**
+     * Baixa um arquivo ou uma pasta inteira para dentro de uma pasta do aparelho, sem escrever por cima.
+     * Dentro de uma pasta, o que o Google não transforma em PDF (formulários, atalhos…) é pulado e avisado em [skipped].
+     */
+    fun download(it: Item, dir: File, moved: (Long) -> Unit = {}, skipped: (String) -> Unit = {}): File =
+        Core.staged(dir, local(it)) { f -> pull(it, f, moved, skipped) }
+
+    private fun pull(it: Item, f: File, moved: (Long) -> Unit, skipped: (String) -> Unit) {
         if (it.folder) {
-            val d = Core.free(dir, name)
-            if (!d.mkdirs()) throw IOException("Não deu para criar a pasta $name")
-            for (k in list(it.id)) download(k, d, moved)
-            return d
+            if (!f.mkdirs()) throw IOException("Não deu para criar a pasta ${it.name}")
+            for (k in list(it.id)) {
+                val to = Core.free(f, local(k))
+                try { pull(k, to, moved, skipped) } catch (e: Refused) {
+                    // Só pula o que é mesmo recusa do item; internet, acesso vencido ou excesso de pedidos interrompem.
+                    if (!k.google || e.code !in listOf(400, 403, 404)) throw e
+                    to.delete(); skipped(k.name)
+                }
+            }
+            return
         }
-        if (it.google && !name.endsWith(".pdf", true)) name += ".pdf"
-        val f = Core.free(dir, name)
-        try {
-            f.outputStream().use { o -> call("GET", if (it.google) "$API/${it.id}/export?mimeType=${enc("application/pdf")}" else "$API/${it.id}?alt=media", into = o) }
-            if (!it.google && f.length() != it.size) throw IOException("O download de ${it.name} ficou incompleto")
-        } catch (e: Exception) { f.delete(); throw e }
+        f.outputStream().use { o -> call("GET", if (it.google) "$API/${it.id}/export?mimeType=${enc("application/pdf")}" else "$API/${it.id}?alt=media", into = o) }
+        if (!it.google && f.length() != it.size) throw IOException("O download de ${it.name} ficou incompleto")
         moved(f.length())
-        return f
     }
 
     /** Envia um arquivo ou uma pasta inteira. Só volta sem erro se o Drive confirmar o tamanho. */

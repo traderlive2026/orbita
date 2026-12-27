@@ -75,6 +75,8 @@ class DriveActivity : Activity() {
 
     override fun onResume() { super.onResume(); bar() }
 
+    override fun onStart() { super.onStart(); Area.shown() }
+    override fun onStop() { super.onStop(); Area.hidden(this) }
     override fun onDestroy() { super.onDestroy(); vista.close() }
 
     // ---------- conta ----------
@@ -118,6 +120,7 @@ class DriveActivity : Activity() {
         val id = here.id
         var l: List<Gdrive.Item> = emptyList()
         selected.clear(); items = emptyList(); show()
+        empty.visibility = View.GONE   // ainda não se sabe se está vazia
         work("Abrindo", "", { items = l; show() }) { _ -> l = d.list(id) }
     }
 
@@ -180,16 +183,18 @@ class DriveActivity : Activity() {
         val from = Area.drive; val local = Area.files; val cut = Area.cut
         val source = Area.session; val other = from.isNotEmpty() && Area.account != account
         val temp = File(cacheDir, "entre-contas")
+        val skipped = ArrayList<String>()
         Area.clear()
-        work(if (cut) "Movendo" else "Copiando", "Pronto", { load() }) { progress ->
+        work(if (cut) "Movendo" else "Copiando", "Pronto", { load(); warn(skipped) }) { progress ->
             for (i in from) {
                 if (!other) { if (cut) d.move(i, to) else d.copy(i, to); continue }
                 // De uma conta para outra: passa pelo aparelho, numa pasta temporária.
                 val s = source ?: throw IOException("Copie de novo")
                 temp.deleteRecursively(); temp.mkdirs()
                 try {
-                    d.upload(s.download(i, temp), to, progress)
-                    if (cut && !s.hasGoogle(i)) s.trash(i)
+                    val before = skipped.size
+                    d.upload(s.download(i, temp, {}) { skipped += it }, to, progress)
+                    if (cut && skipped.size == before && !s.hasGoogle(i)) s.trash(i)
                 } finally { temp.deleteRecursively() }
             }
             for (f in local) {
@@ -201,24 +206,36 @@ class DriveActivity : Activity() {
         }
     }
 
-    private fun scan(l: List<File>) { if (l.isNotEmpty()) MediaScannerConnection.scanFile(applicationContext, l.map { it.absolutePath }.toTypedArray(), null, null) }
+    private fun scan(all: List<File>) {
+        val l = all.filter { !Core.inside(it, filesDir) }   // o que é oculto não passa pela galeria
+        Data.changed(l)
+        if (l.isNotEmpty()) MediaScannerConnection.scanFile(applicationContext, l.map { it.absolutePath }.toTypedArray(), null, null)
+    }
     private fun inbox() = File(Environment.getExternalStorageDirectory(), Environment.DIRECTORY_DOWNLOADS + "/Órbita").apply { mkdirs() }
+
+    private fun warn(skipped: List<String>) {
+        if (skipped.isNotEmpty()) AlertDialog.Builder(this).setTitle("Alguns itens ficaram de fora").setMessage(Gdrive.skippedText(skipped)).setPositiveButton("OK", null).show()
+    }
 
     private fun download(l: List<Gdrive.Item>) {
         val d = drive ?: return
-        work("Baixando", "Salvo em Downloads/Órbita", { selected.clear(); show() }) { progress ->
-            for (i in l) { val f = d.download(i, inbox(), progress); scan(if (f.isDirectory) f.walkTopDown().filter { it.isFile }.toList() else listOf(f)) }
+        val skipped = ArrayList<String>()
+        work("Baixando", "Salvo em Downloads/Órbita", { selected.clear(); show(); warn(skipped) }) { progress ->
+            for (i in l) { val f = d.download(i, inbox(), progress) { skipped += it }; scan(if (f.isDirectory) f.walkTopDown().filter { it.isFile }.toList() else listOf(f)) }
         }
     }
 
     private fun open(item: Gdrive.Item) {
         val d = drive ?: return
         var f: File? = null
+        // Documentos do Google chegam como PDF.
+        val inside = item.google || Core.viewable(item.name)
         work("Abrindo", "", {
             val file = f!!
+            if (inside) return@work Viewer.show(this, listOf(Peca(file)), 0, false)
             val i = Intent(Intent.ACTION_VIEW).setDataAndType(Arquivos.uri(file), Arquivos.type(file.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             runCatching { startActivity(i) }.onFailure { toast("Nenhum app abre este arquivo. Ele ficou em Downloads/Órbita.") }
-        }) { progress -> f = d.download(item, inbox(), progress).also { scan(listOf(it)) } }
+        }) { progress -> f = if (inside) d.download(item, Temp.fresh(this), progress) else d.download(item, inbox(), progress).also { scan(listOf(it)) } }
     }
 
     private fun trash(l: List<Gdrive.Item>) {
@@ -266,7 +283,11 @@ class DriveActivity : Activity() {
             val error = runCatching { job { n -> sum += n; val t = Core.size(sum); runOnUiThread { wait.setMessage(t) } } }.exceptionOrNull()
             runOnUiThread {
                 busy = false; window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                if (isDestroyed) return@runOnUiThread
+                if (isDestroyed) {
+                    // A tela já fechou: avisa mesmo assim como terminou.
+                    if (done.isNotEmpty()) Toast.makeText(applicationContext, if (error == null) done else "Não terminou: ${error.message ?: "confira a internet"}", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
                 wait.dismiss()
                 if (error == null) { if (done.isNotEmpty()) toast(done); after() }
                 else {

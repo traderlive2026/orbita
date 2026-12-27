@@ -11,9 +11,9 @@ enum class Kind { FOLDER, IMAGE, VIDEO, AUDIO, DOC, APK, OTHER }
 
 fun kindOf(name: String): Kind = when (name.substringAfterLast('.', "").lowercase()) {
     "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp" -> Kind.IMAGE
-    "mp4", "mkv", "webm", "3gp", "avi", "mov", "ts", "m4v" -> Kind.VIDEO
-    "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac", "amr" -> Kind.AUDIO
-    "pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "csv", "epub" -> Kind.DOC
+    "mp4", "mkv", "webm", "3gp", "avi", "mov", "ts", "m4v", "mpg", "mpeg", "flv", "wmv", "m2ts", "mts", "vob", "3g2", "ogv" -> Kind.VIDEO
+    "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac", "amr", "wma", "m4b", "aif", "aiff", "oga", "mka", "ac3" -> Kind.AUDIO
+    "pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "csv", "epub", "mobi", "azw3", "rtf", "odp", "md" -> Kind.DOC
     "apk", "apks", "xapk" -> Kind.APK
     else -> Kind.OTHER
 }
@@ -48,7 +48,7 @@ object Core {
 
     /** O conteúdo de uma pasta, com uma consulta ao disco por item. Pastas grandes são lidas em paralelo. Nulo: sem acesso. */
     fun entries(dir: File, pool: java.util.concurrent.ExecutorService? = null): List<Entry>? {
-        val names = dir.list() ?: return null
+        val names = dir.list()?.filter { !it.startsWith(PART) } ?: return null
         val base = dir.path.trimEnd(File.separatorChar) + File.separator
         if (pool == null || names.size < 300) return names.map { entry(base + it) }
         val step = (names.size + 3) / 4
@@ -96,6 +96,79 @@ object Core {
         return f
     }
 
+    /** Começo do nome de tudo o que ainda está sendo gravado. */
+    const val PART = ".orbita-parte-"
+    private val writing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Grava com um nome provisório e só dá o nome certo quando tudo terminou: se o app for encerrado no meio,
+     * não sobra um arquivo pela metade parecendo inteiro. O resto que ficou para trás sai na próxima gravação nesta pasta.
+     */
+    fun staged(dir: File, name: String, make: (File) -> Unit): File {
+        dir.listFiles { f -> f.name.startsWith(PART) && f.name !in writing }?.forEach { it.deleteRecursively() }
+        // Um nome que o destino não aceita (dois-pontos no pendrive, por exemplo) falha agora, e não depois de copiar tudo.
+        val probe = free(dir, name)
+        val made = try { probe.createNewFile() } catch (e: IOException) { throw IOException("Não deu para criar $name nesta pasta") }
+        if (made) probe.delete()
+        val t = File(dir, PART + java.util.UUID.randomUUID())
+        writing.add(t.name)
+        try {
+            make(t)
+            val dst = free(dir, name)
+            if (!t.renameTo(dst)) throw IOException("Não deu para concluir $name")
+            return dst
+        } catch (e: Throwable) { t.deleteRecursively(); throw e } finally { writing.remove(t.name) }
+    }
+
+    /** Muda o nome sem escrever por cima de outro arquivo. Trocar só maiúsculas e minúsculas também vale. Nulo: não deu. */
+    fun rename(f: File, name: String): File? {
+        val to = File(f.parentFile, name)
+        if (to.path == f.path) return f
+        if (!to.exists()) return if (f.renameTo(to)) to else null
+        // O Android trata "Foto.jpg" e "foto.jpg" como o mesmo arquivo: passa por um nome provisório.
+        if (!name.equals(f.name, true) || f.parentFile?.list()?.contains(name) != false) return null
+        val t = File(f.parentFile, PART + java.util.UUID.randomUUID())
+        writing.add(t.name)
+        try {
+            if (!f.renameTo(t)) return null
+            if (t.renameTo(to)) return to
+            t.renameTo(f); return null
+        } finally { writing.remove(t.name) }
+    }
+
+    val TEXTS = listOf("txt", "md", "log", "srt")
+    /** O que o próprio Órbita consegue abrir dentro de um tipo (Word e planilhas abrem em outro app). */
+    fun viewable(name: String): Boolean = when (kindOf(name)) {
+        Kind.IMAGE, Kind.VIDEO, Kind.AUDIO -> true
+        else -> name.substringAfterLast('.', "").lowercase() in listOf("pdf") + TEXTS
+    }
+
+    /** Qual imagem de dentro de um EPUB é a capa: a que se chama assim; senão, a maior. */
+    fun cover(l: List<Pair<String, Long>>): String? {
+        val pics = l.filter { kindOf(it.first) == Kind.IMAGE }
+        return (pics.filter { it.first.substringAfterLast('/').lowercase().let { n -> "cover" in n || "capa" in n } }.ifEmpty { pics }).maxByOrNull { it.second }?.first
+    }
+
+    /** Texto em UTF-8; se não for, no formato antigo do Windows, para os acentos saírem certos. */
+    fun text(b: ByteArray, n: Int = b.size): String {
+        fun at(i: Int) = if (i < n) b[i].toInt() and 255 else -1
+        if (at(0) == 0xFF && at(1) == 0xFE) return String(b, 2, n - 2, Charsets.UTF_16LE)
+        if (at(0) == 0xFE && at(1) == 0xFF) return String(b, 2, n - 2, Charsets.UTF_16BE)
+        val from = if (at(0) == 0xEF && at(1) == 0xBB && at(2) == 0xBF) 3 else 0
+        val out = java.nio.CharBuffer.allocate(n + 1)
+        // "false": uma letra cortada bem no fim do trecho lido não conta como erro.
+        val r = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(b, from, n - from), out, false)
+        return if (r.isError) String(b, 0, n, charset("windows-1252")) else { out.flip(); out.toString() }
+    }
+
+    /** Quanto reduzir uma foto ao abrir. O Android fecha o app se tentar desenhar uma imagem de mais de 100 MB. */
+    fun sample(w: Int, h: Int, size: Int): Int {
+        var s = 1
+        while (maxOf(w, h) / (s * 2) >= size) s *= 2
+        while ((w / s).toLong() * (h / s) > 24_000_000) s *= 2
+        return s
+    }
+
     fun inside(f: File, dir: File): Boolean {
         val d = dir.canonicalPath; val p = f.canonicalPath
         return p == d || p.startsWith(d + File.separator)
@@ -107,7 +180,7 @@ object Core {
         if (src.isDirectory) {
             if (!dst.mkdirs() && !dst.isDirectory) throw IOException("Não deu para criar ${dst.name}")
             val kids = src.listFiles() ?: throw IOException("Sem acesso a ${src.name}")
-            for (k in kids) copyTo(k, File(dst, k.name), moved)
+            for (k in kids) if (!k.name.startsWith(PART)) copyTo(k, File(dst, k.name), moved)
         } else {
             src.inputStream().use { i -> dst.outputStream().use { o ->
                 val b = ByteArray(1 shl 18)
@@ -122,9 +195,7 @@ object Core {
     fun copy(src: File, dir: File, moved: (Long) -> Unit = {}): File {
         if (src.isDirectory && inside(dir, src)) throw IOException("Não dá para copiar uma pasta para dentro dela mesma")
         if (total(src) > dir.usableSpace) throw IOException("Falta espaço")
-        val dst = free(dir, src.name)
-        try { copyTo(src, dst, moved) } catch (e: Exception) { dst.deleteRecursively(); throw e }
-        return dst
+        return staged(dir, src.name) { copyTo(src, it, moved) }
     }
 
     /** O original só é apagado depois que a cópia inteira foi conferida. */
@@ -147,7 +218,14 @@ object Core {
 
 /** O cofre: arquivos na área privada do app, com a lembrança de onde cada um estava. */
 class Vault(val dir: File, private val index: File) {
+    // A tela e o "Compartilhar" podem mexer na lista ao mesmo tempo.
+    private companion object { val lock = Any() }
     init { dir.mkdirs() }
+    private fun change(what: (MutableMap<String, String>) -> Unit) = synchronized(lock) { write(read().also(what)) }
+    /** Mudou de nome dentro do cofre: a origem vai junto. */
+    fun renamed(old: String, new: String) = change { m -> val from = m.remove(old); if (from == null) m.remove(new) else m[new] = from }
+    /** Saiu do cofre, ou chegou sem origem: um nome igual não pode herdar a pasta do antigo. */
+    fun forget(name: String) = change { it.remove(name) }
     private fun read(): MutableMap<String, String> =
         if (!index.exists()) mutableMapOf() else index.readLines().mapNotNull { l -> l.split('\t').takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap().toMutableMap()
     private fun write(m: Map<String, String>) {
@@ -156,23 +234,24 @@ class Vault(val dir: File, private val index: File) {
     fun hide(f: File, moved: (Long) -> Unit = {}): File {
         val from = f.absoluteFile.parent ?: ""
         val d = Core.move(f, dir, moved)
-        write(read().apply { put(d.name, from) })
+        change { it[d.name] = from }
         return d
     }
     /** Traz tudo de outra pasta oculta, lembrando de onde cada arquivo veio. */
     fun absorb(other: Vault) {
-        val from = other.read()
+        val from = synchronized(lock) { other.read() }
         for (f in other.dir.listFiles() ?: return) {
+            if (f.name.startsWith(Core.PART)) continue
             val d = Core.move(f, dir)
-            from[f.name]?.let { origin -> write(read().apply { put(d.name, origin) }) }
+            val origin = from[f.name]
+            if (origin == null) forget(d.name) else change { it[d.name] = origin }
         }
     }
     /** Devolve para a pasta de onde veio; se ela não existir mais, para a reserva. */
     fun restore(f: File, fallback: File, moved: (Long) -> Unit = {}): File {
-        val m = read()
-        val to = m[f.name]?.let { File(it) }?.takeIf { it.isDirectory || it.mkdirs() } ?: fallback.apply { mkdirs() }
+        val to = synchronized(lock) { read() }[f.name]?.let { File(it) }?.takeIf { it.isDirectory || it.mkdirs() } ?: fallback.apply { mkdirs() }
         val d = Core.move(f, to, moved)
-        m.remove(f.name); write(m)
+        forget(f.name)
         return d
     }
 }

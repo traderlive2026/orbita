@@ -49,6 +49,7 @@ class MainActivity : Activity() {
     /** Uma tela: nome, como carregar e se faz parte do cofre. */
     class Screen(val title: String, val secret: Boolean = false, val dir: File? = null, val kindOf: String = "files", val load: () -> List<File> = { emptyList() }) {
         var position = 0
+        var focus = -1                    // o item que foi aberto: na TV, o Voltar para nele
         var items: List<File>? = null     // o que já foi carregado: voltar para esta tela é imediato
     }
 
@@ -76,11 +77,24 @@ class MainActivity : Activity() {
     private lateinit var body: FrameLayout
     private lateinit var actions: LinearLayout
     private val selected = LinkedHashSet<File>()
+    /** A barrinha da música que continua tocando. */
+    private lateinit var song: LinearLayout
+    private lateinit var songName: TextView
+    private lateinit var songKey: Botao
+    private val songWatch: () -> Unit = {
+        val p = Som.player
+        song.visibility = if (p != null && !Som.secret) View.VISIBLE else View.GONE
+        songName.text = Som.error ?: (Som.title + if (Som.artist.isEmpty()) "" else "  ·  " + Som.artist)
+        songKey.forma = if (p?.playWhenReady == true) Botao.Forma.PAUSAR else Botao.Forma.TOCAR
+    }
     private var files: List<File> = emptyList()
     private var unlocked = false
     private var busy = false
     private var seq = 0
-    var viewer: android.app.Dialog? = null
+    /** Perguntas e menus abertos: ao trancar a pasta oculta, nenhum pode sobrar na tela. */
+    private val asking = ArrayList<() -> Unit>()
+    private fun <T : android.app.Dialog> T.mine(): T { asking.add { dismiss() }; return this }
+    private var width = 0
 
     val vault by lazy { Vault(File(filesDir, "cofre"), File(filesDir, "cofre.idx")) }
     private val prefs by lazy { getSharedPreferences("orbita", MODE_PRIVATE) }
@@ -114,6 +128,14 @@ class MainActivity : Activity() {
         title.isFocusable = true; title.background = focusable(); title.setPadding(dp(8), dp(8), dp(8), dp(8)); title.setOnLongClickListener { openSecret(); true }
         body = FrameLayout(this)
         actions = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(6), dp(8), dp(8)); visibility = View.GONE }
+        song = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(BAR); setPadding(dp(8), 0, dp(6), 0); visibility = View.GONE
+            songName = label("", 14f).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER_VERTICAL; background = focusable(); isFocusable = true; isClickable = true; setPadding(dp(12), 0, dp(8), 0); setOnClickListener { Viewer.music(this@MainActivity) } }
+            songKey = Botao(this@MainActivity, Botao.Forma.PAUSAR, "Tocar ou pausar") { Som.toggle() }
+            addView(songName, LinearLayout.LayoutParams(0, dp(48), 1f)); addView(songKey, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(Botao(this@MainActivity, Botao.Forma.FECHAR, "Parar a música") { Som.stop() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        }
+        Som.watchers += songWatch; songWatch()
         setContentView(LinearLayout(this).apply {
             // Android 15 em diante desenha por baixo das barras do sistema: abre espaço para elas.
             @Suppress("DEPRECATION")
@@ -121,6 +143,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(BG)
             addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, dp(60)))
             addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(song, LinearLayout.LayoutParams(MATCH_PARENT, dp(56)))
             addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             if (isTv()) { setOnApplyWindowInsetsListener(null); margin(this) }
         })
@@ -134,8 +157,18 @@ class MainActivity : Activity() {
         ahead.execute { Minis.trim(minis) }
     }
 
+    /** Girou a tela ou abriu o aparelho dobrável: refaz as colunas para a largura nova. */
+    override fun onConfigurationChanged(c: android.content.res.Configuration) {
+        super.onConfigurationChanged(c)
+        if (c.screenWidthDp == width || stack.isEmpty()) return
+        grid?.let { screen.position = it.firstVisiblePosition }
+        grid = null; render()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        Som.watchers -= songWatch
+        seq++   // o que ainda estiver lendo não tenta mais mexer nesta tela
         main.removeCallbacksAndMessages(null)
         for (e in listOf(io, stat, ahead, pictures, small)) e.shutdownNow()
     }
@@ -260,15 +293,16 @@ class MainActivity : Activity() {
         super.onStop()
         unregisterReceiver(volumes)
         if (!isChangingConfigurations) lock()
+        Area.hidden(this)
     }
     private fun lock() {
         unlocked = false
-        viewer?.dismiss()
+        if (Viewer.secret) Viewer.close()
         if (stack.any { it.secret }) {
+            asking.toList().forEach { runCatching(it) }; asking.clear()
             while (stack.size > 1 && stack.any { it.secret }) stack.removeAt(stack.size - 1)
             thumbs.evictAll(); selected.clear(); render()
         }
-        if (Area.files.any { Core.inside(it, filesDir) }) Area.files = emptyList()
     }
 
     // ---------- cofre ----------
@@ -349,13 +383,13 @@ class MainActivity : Activity() {
                         go(Screen(name, true, kindOf = "vaultType") { list(dir).filter { kind(it) == k } })
                     }
                 }
-                val g = tiles(l); body.removeAllViews(); body.addView(g); g.requestFocus()
+                val g = tiles(l); body.removeAllViews(); body.addView(g); g.requestFocus(); back(g, s)
             }
         }
     }
 
     // ---------- navegação ----------
-    fun go(s: Screen) { screen.position = grid?.firstVisiblePosition ?: 0; grid = null; selected.clear(); stack.add(s); render() }
+    fun go(s: Screen) { screen.position = grid?.firstVisiblePosition ?: 0; grid = null; selected.clear(); asking.clear(); stack.add(s); render() }
 
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onBackPressed() {
@@ -403,7 +437,9 @@ class MainActivity : Activity() {
     fun folder(d: File, name: String = d.name, secret: Boolean = false) = go(Screen(name, secret, d) { list(d) })
 
     fun render() {
+        if (isDestroyed) return
         val s = screen; val my = ++seq
+        width = resources.configuration.screenWidthDp
         if (s.secret) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         title.text = if (selected.isEmpty()) s.title else "${selected.size} selecionado" + if (selected.size > 1) "s" else ""
         bar(s)
@@ -464,9 +500,12 @@ class MainActivity : Activity() {
                 }
             }
         }
-        g.setOnItemClickListener { _, _, i, _ -> list[i].open() }
+        g.setOnItemClickListener { _, _, i, _ -> screen.focus = i; list[i].open() }
         return g
     }
+
+    /** Com o controle remoto, voltar para uma tela para no item que tinha sido aberto. */
+    private fun back(g: GridView, s: Screen) { if (!g.isInTouchMode && s.focus in 0 until g.adapter.count) g.setSelection(s.focus) }
 
     private fun home() {
         val st = runCatching { StatFs(Data.root().path) }.getOrNull()
@@ -489,7 +528,7 @@ class MainActivity : Activity() {
             }
         // Os números da última vez aparecem na hora; a conta nova só é refeita se já tiver passado um tempo.
         summary?.forEach { (i, t) -> list[i].info = t }
-        val g = tiles(list, used); body.removeAllViews(); body.addView(g); g.requestFocus()
+        val g = tiles(list, used); body.removeAllViews(); body.addView(g); g.requestFocus(); back(g, screen)
         val my = seq
         if (summary != null && android.os.SystemClock.elapsedRealtime() - summaryAt < 20_000) return
         small.execute {
@@ -532,7 +571,7 @@ class MainActivity : Activity() {
         if (Area.files.any { gone(it) }) Area.files = emptyList()
         val at = stack.indexOfFirst { gone(it.dir) }
         if (at > 0) {
-            viewer?.dismiss(); selected.clear(); grid = null
+            Viewer.close(); if (Som.now?.file?.let { gone(it) } == true) Som.stop(); selected.clear(); grid = null
             while (stack.size > at) stack.removeAt(stack.size - 1)
             toast("O pendrive foi retirado"); render()
             android.util.Log.i("Orbita", "retirado: saiu das telas do pendrive")
@@ -554,7 +593,7 @@ class MainActivity : Activity() {
         }
     }
     override fun onStart() {
-        super.onStart()
+        super.onStart(); Area.shown()
         val f = android.content.IntentFilter().apply {
             addAction(Intent.ACTION_MEDIA_MOUNTED); addAction(Intent.ACTION_MEDIA_UNMOUNTED); addAction(Intent.ACTION_MEDIA_EJECT)
             addAction(Intent.ACTION_MEDIA_REMOVED); addAction(Intent.ACTION_MEDIA_BAD_REMOVAL); addDataScheme("file") }
@@ -581,16 +620,18 @@ class MainActivity : Activity() {
     private var grid: GridView? = null
 
     private var gridOf: Screen? = null
-    private var gridTiles = false
+    /** Como a lista aparece: 0 em linhas, 1 fotos, 2 filmes, 3 estante de livretos. */
+    private var gridLook = 0
 
     private fun show(l: List<File>) {
         if (selected.isNotEmpty()) selected.retainAll(l.toSet())
         val s = screen
-        val mediaCount = l.count { kind(it).let { k -> k == Kind.IMAGE || k == Kind.VIDEO } }
-        val asGrid = l.isNotEmpty() && mediaCount * 2 > l.size
+        val looks = l.groupingBy { if (it.isDirectory) Forma.PASTA else caraDe(it.name).forma }.eachCount()
+        val photo = looks[Forma.FOTO] ?: 0; val film = looks[Forma.FILME] ?: 0; val book = looks[Forma.LIVRO] ?: 0
+        val look = when { l.isEmpty() -> 0; book * 2 > l.size -> 3; (photo + film) * 2 <= l.size -> 0; film > photo -> 2; else -> 1 }
         // A mesma tela, do mesmo jeito: troca só o conteúdo, sem remontar a lista nem perder o lugar.
         val now = grid
-        if (now != null && gridOf === s && gridTiles == asGrid && l.isNotEmpty() && now.isAttachedToWindow) {
+        if (now != null && gridOf === s && gridLook == look && l.isNotEmpty() && now.isAttachedToWindow) {
             files = l; (now.adapter as BaseAdapter).notifyDataSetChanged(); return
         }
         files = l; body.removeAllViews()
@@ -603,7 +644,7 @@ class MainActivity : Activity() {
             body.addView(note(t)); grid = null; return
         }
         val g = GridView(this).apply {
-            numColumns = if (asGrid) columns(120) else maxOf(1, resources.configuration.screenWidthDp / 420)
+            numColumns = if (look == 1) columns(120) else if (look == 2) maxOf(2, resources.configuration.screenWidthDp / 190) else if (look == 3) columns(128) else maxOf(1, resources.configuration.screenWidthDp / 420)
             setPadding(dp(6), dp(6), dp(6), dp(6)); clipToPadding = false; verticalSpacing = dp(4); horizontalSpacing = dp(4); selector = focusable()
             setDrawSelectorOnTop(true); selector.alpha = 110
         }
@@ -611,11 +652,11 @@ class MainActivity : Activity() {
             override fun getCount() = files.size
             override fun getItem(i: Int) = files[i]
             override fun getItemId(i: Int) = i.toLong()
-            override fun getView(i: Int, old: View?, p: ViewGroup) = row(files[i], asGrid, old)
+            override fun getView(i: Int, old: View?, p: ViewGroup) = row(files[i], look, old)
         }
-        g.setOnItemClickListener { _, _, i, _ -> files.getOrNull(i)?.let { if (selected.isNotEmpty() || s.kindOf == "pick") toggle(it) else open(it) } }
+        g.setOnItemClickListener { _, _, i, _ -> files.getOrNull(i)?.let { if (selected.isNotEmpty() || s.kindOf == "pick") toggle(it) else { s.focus = i; open(it) } } }
         g.setOnItemLongClickListener { _, _, i, _ -> files.getOrNull(i)?.let { toggle(it) }; true }
-        grid = g; gridOf = s; gridTiles = asGrid; body.addView(g); g.setSelection(s.position); g.requestFocus()
+        grid = g; gridOf = s; gridLook = look; body.addView(g); g.setSelection(s.position); g.requestFocus(); back(g, s)
     }
 
     private class Row(val img: ImageView, val name: TextView, val info: TextView) { var marked: Boolean? = null; var path = "" }
@@ -635,14 +676,15 @@ class MainActivity : Activity() {
         return " "
     }
 
-    private fun row(f: File, asGrid: Boolean, old: View?): View {
+    private fun row(f: File, look: Int, old: View?): View {
         val v = (old as? LinearLayout) ?: LinearLayout(this).apply {
             val img = ImageView(this@MainActivity)
-            val name = label("", if (asGrid) 12f else 15f).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }
+            val name = label("", if (look > 0) 12f else 15f).apply { if (look == 3) { setLines(2); gravity = Gravity.CENTER_HORIZONTAL } else maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }
             val info = label("", 12f, SOFT)
-            if (asGrid) {
+            if (look > 0) {
                 orientation = LinearLayout.VERTICAL; setPadding(dp(3), dp(3), dp(3), dp(3))
-                addView(img, LinearLayout.LayoutParams(MATCH_PARENT, dp(108))); addView(name)
+                addView(img, LinearLayout.LayoutParams(MATCH_PARENT, dp(when (look) { 1 -> 108; 2 -> 118; else -> 158 }))); addView(name)
+                if (look > 1) addView(info.apply { maxLines = 1; if (look == 3) gravity = Gravity.CENTER_HORIZONTAL })
             } else {
                 gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(6), dp(8), dp(6))
                 addView(img, LinearLayout.LayoutParams(dp(52), dp(52)))
@@ -658,28 +700,42 @@ class MainActivity : Activity() {
         if (r.marked != marked) { r.marked = marked; v.background = focusable(if (marked) 0xFF3A3115.toInt() else 0, 12) }
         r.name.text = f.name
         r.path = f.path
-        r.info.text = if (f.isDirectory) count(f, r) else Core.size(f.length())
-        val k = kind(f)
-        val icon = when (k) { Kind.FOLDER -> R.drawable.t_folder; Kind.IMAGE -> R.drawable.t_img; Kind.VIDEO -> R.drawable.t_vid
-            Kind.AUDIO -> R.drawable.t_aud; Kind.DOC -> R.drawable.t_doc; Kind.APK -> R.drawable.t_app; else -> R.drawable.t_file }
-        val px = dp(if (asGrid) 120 else 56)
-        val key = f.path + ":" + f.lastModified() + ":" + px
+        val k = kind(f); val face = if (f.isDirectory) Forma.PASTA else caraDe(f.name).forma
+        val w = dp(when (look) { 0 -> 52; 1 -> 120; 2 -> 176; else -> 120 }); val h = dp(when (look) { 0 -> 52; 1 -> 108; 2 -> 118; else -> 158 })
+        val key = f.path + ":" + f.lastModified() + ":" + f.length() + ":" + look
+        val more = lengths.get(key)
+        r.info.text = if (f.isDirectory) count(f, r) else Core.size(f.length()) + if (more.isNullOrEmpty()) "" else "  ·  $more"
         r.img.tag = key
         val cached = thumbs.get(key)
-        r.img.scaleType = if (cached != null) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
-        if (cached != null) r.img.setImageBitmap(cached) else {
-            r.img.setImageResource(icon)
-            // O que é oculto só tem miniatura na memória; o resto fica guardado para a próxima vez.
-            val keep = if (screen.secret || inApp(f)) null else minis
-            if (k == Kind.IMAGE || k == Kind.VIDEO) pictures.execute {
-                if (r.img.tag != key) return@execute
-                val b = Minis.load(keep, f, px) ?: return@execute
-                thumbs.put(key, b)
-                main.post { if (r.img.tag == key) { r.img.scaleType = ImageView.ScaleType.CENTER_CROP; r.img.setImageBitmap(b) } }
+        // Foto ocupa o quadro todo; o resto mostra o desenho inteiro.
+        fun put(b: Bitmap, real: Boolean) { r.img.scaleType = if (real && face == Forma.FOTO) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER; r.img.setImageBitmap(b) }
+        if (cached != null) put(cached, true) else put(Arte.icon(this, f.name, f.isDirectory, w, h), false)
+        // O que é oculto só tem miniatura na memória; o resto fica guardado para a próxima vez.
+        val keep = if (screen.secret || inApp(f)) null else minis
+        val art = cached == null && face in listOf(Forma.FOTO, Forma.FILME, Forma.LIVRO, Forma.DISCO, Forma.APP) && plain.get(key) == null
+        val time = more == null && (k == Kind.AUDIO || k == Kind.VIDEO)
+        if (art || time) pictures.execute {
+            if (r.img.tag != key) return@execute
+            if (art) {
+                val raw = if (face == Forma.APP) appIcon(f) else Minis.load(keep, f, maxOf(w, h))
+                if (raw == null) plain.put(key, true) else {
+                    val b = if (face == Forma.FOTO) raw else Arte.cover(this, f.name, raw, w, h)
+                    thumbs.put(key, b); main.post { if (r.img.tag == key) put(b, true) }
+                }
             }
+            if (time) { val t = Data.length(f); lengths.put(key, t); if (t.isNotEmpty()) main.post { if (r.img.tag == key) r.info.text = Core.size(f.length()) + "  ·  $t" } }
         }
         return v
     }
+
+    /** Quem não tem capa (uma música sem imagem, por exemplo) não é procurado de novo a cada rolagem. */
+    private val plain = LruCache<String, Boolean>(4000)
+    private val lengths = LruCache<String, String>(4000)
+    @Suppress("DEPRECATION")
+    private fun appIcon(f: File): Bitmap? = runCatching {
+        val i = packageManager.getPackageArchiveInfo(f.path, 0)!!.applicationInfo!!.apply { sourceDir = f.path; publicSourceDir = f.path }
+        val d = i.loadIcon(packageManager); Bitmap.createBitmap(dp(96), dp(96), Bitmap.Config.ARGB_8888).also { b -> d.setBounds(0, 0, b.width, b.height); d.draw(android.graphics.Canvas(b)) }
+    }.getOrNull()
 
     private fun toggle(f: File) {
         if (!selected.remove(f)) selected.add(f)
@@ -691,8 +747,8 @@ class MainActivity : Activity() {
     private fun open(f: File) {
         if (f.isDirectory) return folder(File(f.path), f.name, screen.secret)
         val k = kind(f)
-        val inApp = k == Kind.IMAGE || k == Kind.VIDEO || k == Kind.AUDIO || f.extension.lowercase() in listOf("pdf", "txt")
-        if (inApp) { Viewer.show(this, f, files.filter { kind(it) == k }, screen.secret); return }
+        if (Core.viewable(f.name)) { val same = files.filter { kind(it) == k && Core.viewable(it.name) }.ifEmpty { listOf(f) }
+            Viewer.show(this, same.map { Peca(it) }, same.indexOf(f), screen.secret, if (screen.secret) null else { p -> p.file?.let { external(it) } }); return }
         if (screen.secret) return toast("Este tipo abre em outro app. Use \"Mostrar\" para tirar do cofre.")
         if (f.extension.lowercase() == "zip") {
             AlertDialog.Builder(this).setTitle(f.name).setItems(arrayOf("Extrair aqui", "Abrir com outro app")) { _, w -> if (w == 0) extract(f) else external(f) }.show()
@@ -763,15 +819,28 @@ class MainActivity : Activity() {
             main.post {
                 busy = false; window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 runCatching { wait.dismiss() }
+                // O Android refez a tela durante a operação: esta já não existe, então só avisa como terminou.
+                if (isDestroyed) {
+                    val t = if (error == null) done else "Não terminou: ${error.message ?: "falha"}"
+                    if (t.isNotEmpty()) Toast.makeText(applicationContext, t, Toast.LENGTH_LONG).show()
+                    return@post
+                }
                 selected.clear(); forgetAll(); render()
-                if (error == null) { toast(done); after() } else alert("Não terminou", error.message ?: "Falha")
+                if (error == null) { if (done.isNotEmpty()) toast(done); after() } else alert("Não terminou", error.message ?: "Falha")
             }
         }
     }
 
     private fun scan(l: List<File>) {
-        val out = l.filter { !Core.inside(it, filesDir) }.map { it.absolutePath }
-        if (out.isNotEmpty()) MediaScannerConnection.scanFile(applicationContext, out.toTypedArray(), null, null)
+        val seen = l.filter { !Core.inside(it, filesDir) }
+        Data.changed(seen)
+        val out = seen.map { it.absolutePath }
+        if (out.isEmpty()) return
+        val left = java.util.concurrent.atomic.AtomicInteger(out.size)
+        MediaScannerConnection.scanFile(applicationContext, out.toTypedArray(), null) { _, _ ->
+            // O índice do Android terminou de se atualizar: as telas que vêm dele (Imagens, Vídeos…) mostram o que é novo.
+            if (left.decrementAndGet() == 0) main.post { if (!isDestroyed && !busy && screen.dir == null && screen.kindOf == "files") render() }
+        }
     }
 
     /** Todos os arquivos de uma pasta, para a galeria esquecer ou aprender cada um. */
@@ -780,13 +849,15 @@ class MainActivity : Activity() {
     private fun paste(dir: File) {
         val l = Area.files; val remote = Area.drive; val cut = Area.cut; val session = Area.session
         val cloud = Area.dav; val server = Area.server
+        val skipped = ArrayList<String>()
         Area.clear()
-        work(if (cut) "Movendo" else "Copiando", "Pronto") { changed, moved ->
+        work(if (cut) "Movendo" else "Copiando", "Pronto", { if (skipped.isNotEmpty()) alert("Alguns itens ficaram de fora", Gdrive.skippedText(skipped)) }) { changed, moved ->
             for (i in remote) {
                 val d = session ?: throw java.io.IOException("Abra o Drive de novo")
-                changed += leaves(d.download(i, dir, moved))
+                val before = skipped.size
+                changed += leaves(d.download(i, dir, moved) { skipped += it })
                 // Só vai para a lixeira do Drive depois de baixado e conferido.
-                if (cut && !d.hasGoogle(i)) d.trash(i)
+                if (cut && skipped.size == before && !d.hasGoogle(i)) d.trash(i)
             }
             for (i in cloud) {
                 val d = server ?: throw java.io.IOException("Abra a nuvem de novo")
@@ -796,11 +867,14 @@ class MainActivity : Activity() {
             for (f in l) {
                 val old = leaves(f)
                 val d = if (cut) Core.move(f, dir, moved) else Core.copy(f, dir, moved)
-                if (cut) changed += old
+                if (cut) { changed += old; left(f) }
                 changed += leaves(d)
             }
         }
     }
+
+    /** Um item saiu do cofre: a pasta de origem dele não vale para o próximo com o mesmo nome. */
+    private fun left(f: File) { if (f.parentFile == vault.dir && !f.exists()) vault.forget(f.name) }
 
     private fun hide(l: List<File>) {
         val start = {
@@ -820,14 +894,21 @@ class MainActivity : Activity() {
     private fun restore(l: List<File>) {
         val v = vault
         val fallback = File(Data.downloads(), "Órbita")
-        work("Devolvendo", "Voltou para a pasta de origem") { changed, moved ->
-            for (f in l) changed += leaves(if (f.parentFile == v.dir) v.restore(f, fallback, moved) else Core.move(f, fallback.apply { mkdirs() }, moved))
+        var away = 0
+        work("Devolvendo", "", {
+            toast(if (away == 0) "Voltou para a pasta de origem" else if (away == l.size) "Salvo em Downloads/Órbita" else "$away de ${l.size} em Downloads/Órbita; o resto voltou para a origem")
+        }) { changed, moved ->
+            for (f in l) {
+                val d = if (f.parentFile == v.dir) v.restore(f, fallback, moved) else Core.move(f, fallback.apply { mkdirs() }, moved)
+                if (d.parentFile == fallback) away++
+                changed += leaves(d)
+            }
         }
     }
 
     private fun delete(l: List<File>) = confirm("Apagar ${l.size} item(ns)?", "Não dá para desfazer.\n\n" + l.take(5).joinToString("\n") { it.name } + if (l.size > 5) "\n…" else "", "Apagar") {
         work("Apagando", "Apagado") { changed, _ ->
-            for (f in l) { val old = leaves(f); val ok = f.deleteRecursively(); changed += old; if (!ok) throw java.io.IOException("Não deu para apagar ${f.name}") }
+            for (f in l) { val old = leaves(f); val ok = f.deleteRecursively(); changed += old; left(f); if (!ok) throw java.io.IOException("Não deu para apagar ${f.name}") }
         }
     }
 
@@ -860,9 +941,9 @@ class MainActivity : Activity() {
                     work("Compactando", "ZIP criado em ${into.name}") { changed, moved -> into.mkdirs(); changed += Zip.compress(l, into, moved) }
                 }
                 "Renomear" -> rename(one!!)
-                else -> small.execute { val n = Core.total(one!!); main.post { alert(one.name, "${Core.size(n)}\n\n" + if (screen.secret) "Pasta oculta" else one.parent) } }
+                else -> small.execute { val n = Core.total(one!!); val from = screen; main.post { if (screen !== from) return@post; alert(one.name, "${Core.size(n)}\n\n" + if (screen.secret) "Pasta oculta" else one.parent) } }
             }
-        }.show()
+        }.show().mine()
     }
 
     private fun ask(t: String, value: String, ok: (String) -> Unit) {
@@ -874,9 +955,12 @@ class MainActivity : Activity() {
     }
 
     private fun rename(f: File) = ask("Renomear", f.name) { n ->
-        val to = File(f.parentFile, n)
         val old = leaves(f)
-        if (to.exists() || !f.renameTo(to)) toast("Não deu para renomear") else scan(old + leaves(to))
+        val to = Core.rename(f, n)
+        if (to == null) toast("Não deu para renomear") else {
+            if (f.parentFile == vault.dir) vault.renamed(f.name, n)
+            scan(old + leaves(to))
+        }
         selected.clear(); forgetAll(); render()
     }
 
@@ -896,7 +980,7 @@ class MainActivity : Activity() {
         if (s.secret) {
             add("Trocar senha") { newPassword { toast("Senha trocada") } }
             add(if (prefs.getBoolean("digital", true)) "Não usar digital" else "Usar digital") { prefs.edit().putBoolean("digital", !prefs.getBoolean("digital", true)).apply() }
-            add("Fechar pasta oculta") { lock() }
+            add("Fechar pasta oculta") { Area.dropSecret(this); lock() }
         } else {
             add(if (prefs.getBoolean("ocultos", false)) "Esconder arquivos com ponto" else "Ver arquivos com ponto") {
                 prefs.edit().putBoolean("ocultos", !prefs.getBoolean("ocultos", false)).apply(); forgetAll(); render() }
@@ -905,7 +989,7 @@ class MainActivity : Activity() {
         }
         add("Atualizar tela") { forgetAll(); render() }
         add("Sobre") { alert("Órbita ${BuildConfig.VERSION_NAME}", "Gerenciador de arquivos. Nada roda quando o app está fechado.") }
-        p.show()
+        asking.add { p.dismiss() }; p.show()
     }
 
     private fun update() {
@@ -991,9 +1075,9 @@ class MainActivity : Activity() {
         return super.onKeyUp(code, e)
     }
 
-    private fun dialog(t: String, v: View, ok: String, run: () -> Unit) { AlertDialog.Builder(this).setTitle(t).setView(v).setPositiveButton(ok) { _, _ -> run() }.setNegativeButton("Cancelar", null).show() }
-    private fun confirm(t: String, m: String, ok: String, run: () -> Unit) { AlertDialog.Builder(this).setTitle(t).setMessage(m).setPositiveButton(ok) { _, _ -> run() }.setNegativeButton("Cancelar", null).show() }
-    private fun alert(t: String, m: String?) { AlertDialog.Builder(this).setTitle(t).setMessage(m).setPositiveButton("OK", null).show() }
+    private fun dialog(t: String, v: View, ok: String, run: () -> Unit) { if (!isDestroyed) AlertDialog.Builder(this).setTitle(t).setView(v).setPositiveButton(ok) { _, _ -> run() }.setNegativeButton("Cancelar", null).show().mine() }
+    private fun confirm(t: String, m: String, ok: String, run: () -> Unit) { if (!isDestroyed) AlertDialog.Builder(this).setTitle(t).setMessage(m).setPositiveButton(ok) { _, _ -> run() }.setNegativeButton("Cancelar", null).show().mine() }
+    private fun alert(t: String, m: String?) { if (!isDestroyed) AlertDialog.Builder(this).setTitle(t).setMessage(m).setPositiveButton("OK", null).show().mine() }
     fun toast(m: String) { Toast.makeText(this, m, Toast.LENGTH_LONG).show() }
 
     companion object {

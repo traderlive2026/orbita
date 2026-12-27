@@ -13,5 +13,14 @@ object Area {
     var server: Dav? = null
     var serverKey = ""
     val any get() = files.isNotEmpty() || drive.isNotEmpty() || dav.isNotEmpty()
+    /** Quantas telas do Órbita (arquivos, Nuvem, Drive) estão abertas agora. */
+    private var showing = 0
+    fun shown() { showing++ }
+    /** Passar dos arquivos para a Nuvem não é sair do app. Saindo de verdade, o que veio da pasta oculta é esquecido. */
+    fun hidden(a: android.app.Activity) {
+        showing = maxOf(0, showing - 1)
+        if (showing == 0 && !a.isChangingConfigurations) dropSecret(a)
+    }
+    fun dropSecret(a: android.app.Activity) { if (files.any { Core.inside(it, a.filesDir) }) files = emptyList() }
     fun clear() { files = emptyList(); drive = emptyList(); dav = emptyList() }
 }
