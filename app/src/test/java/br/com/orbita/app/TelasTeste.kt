@@ -107,13 +107,13 @@ class TelasTeste {
 
     /** O índice do Android demora a saber que um arquivo foi apagado. */
     class Index : ContentProvider() {
-        companion object { var paths: List<String> = emptyList() }
+        companion object { var paths: List<String> = emptyList(); val erased = ArrayList<String>() }
         override fun onCreate() = true
         override fun query(u: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?): Cursor =
             MatrixCursor(arrayOf("_data", "_size", "date_modified", "mime_type")).apply { paths.forEach { addRow(arrayOf<Any>(it, 3L, 1L, "image/jpeg")) } }
         override fun getType(u: Uri): String? = null
         override fun insert(u: Uri, v: ContentValues?): Uri? = null
-        override fun delete(u: Uri, s: String?, a: Array<String>?) = 0
+        override fun delete(u: Uri, s: String?, a: Array<String>?): Int { erased += a!![0]; return 1 }
         override fun update(u: Uri, v: ContentValues?, s: String?, a: Array<String>?) = 0
     }
 
@@ -275,5 +275,57 @@ class TelasTeste {
         val a = main().get(); val l = Leitor(a, File("nada.pdf"), 0, false, { _, _ -> }, {}, {})
         assertEquals(Leitor.Tom.SEPIA, l.tom); val ink = field<android.graphics.Paint>(l, "ink"); assertNotNull(ink.colorFilter)
         l.tom = Leitor.Tom.CLARO; assertNull(ink.colorFilter); l.close()
+    }
+
+    private fun columns(a: MainActivity) = GridView::class.java.getDeclaredField("mRequestedNumColumns").apply { isAccessible = true }.get(field<GridView>(a, "grid")) as Int
+
+    @Test @Config(sdk = [34], qualifiers = "w1000dp-h650dp-land", shadows = [ComAcesso::class]) fun poucosArquivosNumaListaSo() {
+        val d = File(Data.root().apply { mkdirs() }, "Tablet").apply { mkdirs() }; File(d, "a.txt").writeText("a"); File(d, "b.txt").writeText("b")
+        val a = main().get(); a.folder(d); until("lista") { a.screen.items?.size == 2 }
+        assertEquals(1, columns(a))
+        for (i in 1..30) File(d, "n$i.txt").writeText("a")
+        call(a, "forgetAll"); a.render(); until("muitos") { a.screen.items?.size == 32 }; assertEquals(2, columns(a))
+    }
+
+    @Test fun pastaDoSistemaSoComOcultosMarcado() {
+        val d = File(Data.root().apply { mkdirs() }, "Baixados").apply { mkdirs() }
+        File(d, "downloaded_apex").mkdirs(); File(d, "Telegram").mkdirs(); File(d, "carta.txt").writeText("a"); File(d, ".x").writeText("a")
+        val a = main().get(); a.folder(d); until("lista") { a.screen.items != null }
+        assertEquals(listOf("Telegram", "carta.txt"), a.screen.items!!.map { it.name })
+        assertTrue(Core.veiledPath("/storage/emulated/0/.x/foto.jpg")); assertFalse(Core.veiledPath("/storage/emulated/0/Download/apex.pdf"))
+    }
+
+    @Test fun afastarOuJuntarOsDedosPedeASenha() {
+        for (out in listOf(true, false)) {
+            ShadowDialog.reset(); val a = main().get(); shadowOf(Looper.getMainLooper()).idle()
+            val t = android.os.SystemClock.uptimeMillis()
+            fun send(action: Int, n: Int, gap: Float, k: Int) {
+                val pr = Array(n) { i -> android.view.MotionEvent.PointerProperties().apply { id = i; toolType = android.view.MotionEvent.TOOL_TYPE_FINGER } }
+                val co = Array(n) { i -> android.view.MotionEvent.PointerCoords().apply { x = 200f; y = 400f + (if (i == 0) -gap else gap); pressure = 1f; size = 1f } }
+                a.dispatchTouchEvent(android.view.MotionEvent.obtain(t, t + k * 16, action, n, pr, co, 0, 0, 1f, 1f, 0, 0, 0, 0))
+            }
+            val from = if (out) 120f else 350f; val step = if (out) 12f else -12f
+            send(0, 1, from, 0); send(5 or (1 shl 8), 2, from, 1); for (k in 1..18) send(2, 2, from + step * k, k + 1)
+            val d = ShadowDialog.getLatestDialog(); assertNotNull("afastar=$out", d)
+            assertTrue(texts(d.window!!.decorView).any { "senha" in it.lowercase() })
+        }
+    }
+
+    @Test fun oQueEhOcultadoSomeDeTudo() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        val d = File(Data.root().apply { mkdirs() }, "Fotos").apply { mkdirs() }
+        val x = File(d, "segredo.jpg").apply { writeText("abc") }; val y = File(d, "normal.jpg").apply { writeText("outro") }
+        Index.paths = listOf(x.path, y.path); Index.erased.clear(); Robolectric.buildContentProvider(Index::class.java).create(ProviderInfo().apply { authority = "media" })
+        val a = main().get(); a.getSharedPreferences("orbita", 0).edit().putString("senha", "x").commit()
+        Area.files = listOf(x)
+        a.folder(d); until("pasta") { a.screen.items?.size == 2 }
+        call(a, "hide", listOf(x)); (ShadowDialog.getLatestDialog() as android.app.AlertDialog).getButton(-1).performClick()
+        until("ocultar") { !x.exists() && !field<Boolean>(a, "busy") && a.screen.items?.size == 1 }
+        assertTrue(File(a.vault.dir, "segredo.jpg").exists()); assertEquals("índice do Android", listOf(x.absolutePath), Index.erased.toList())
+        assertTrue("copiado para colar", Area.files.isEmpty())
+        a.getSharedPreferences("orbita", 0).edit().putBoolean("ocultos", true).commit()
+        for (k in listOf(null, Kind.IMAGE)) assertEquals(listOf("normal.jpg"), Data.all(a, k).map { it.name })
+        val r = Limpeza.look(Data.root(), Data.all(a, null), { false }); assertTrue((r.temp + r.copies()).none { "segredo" in it.name })
+        assertFalse(Arquivos.allowed(a, File(a.vault.dir, "segredo.jpg")))
     }
 }
