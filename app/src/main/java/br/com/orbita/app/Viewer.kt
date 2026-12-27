@@ -69,6 +69,7 @@ object Viewer {
         a.application.registerActivityLifecycleCallbacks(life)
         d.setOnDismissListener { a.application.unregisterActivityLifecycleCallbacks(life); if (open === d) open = null; end(); gone() }
         open = d; secret = hidden; d.show()
+        if (android.os.Build.VERSION.SDK_INT >= 30) w.insetsController?.apply { systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE; hide(android.view.WindowInsets.Type.systemBars()) }
     }
 
     /** Volta para a música que já está tocando, sem começar de novo. */
@@ -104,7 +105,8 @@ object Viewer {
                 if (outside != null) addView(a.label("Abrir em outro app", 14f, GOLD).apply { background = a.focusable(0xFF1B1B1B.toInt(), 24); setPadding(a.dp(20), a.dp(12), a.dp(20), a.dp(12)); isFocusable = true; isClickable = true; setOnClickListener { outside(f) } }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = a.dp(16); gravity = Gravity.CENTER })
             }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) })
         lateinit var way: Botao; lateinit var moon: Botao
-        way = Botao(a, if (wide) Botao.Forma.PAGINA else Botao.Forma.LIVRETO, "Livreto ou página") { read.booklet = !read.booklet; way.forma = if (read.booklet) Botao.Forma.PAGINA else Botao.Forma.LIVRETO; read.requestFocus() }
+        way = Botao(a, if (wide) Botao.Forma.PAGINA else Botao.Forma.LIVRETO, "Livreto ou página") { read.auto = false; read.booklet = !read.booklet; read.requestFocus() }
+        read.changed = { way.forma = if (read.booklet) Botao.Forma.PAGINA else Botao.Forma.LIVRETO }
         moon = Botao(a, Botao.Forma.NOITE, "Modo noite") { read.night = !read.night; moon.ligado = read.night; prefs.edit().putBoolean("noite", read.night).apply() }
         if (prefs.getBoolean("noite", false)) { read.night = true; moon.ligado = true }
         top = if (outside == null) bar(a, f.name, back, way, moon) else bar(a, f.name, back, way, moon, Botao(a, Botao.Forma.FORA, "Abrir em outro app") { outside(f) })

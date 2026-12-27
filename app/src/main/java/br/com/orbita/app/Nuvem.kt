@@ -59,6 +59,7 @@ class Nuvem : Activity() {
     private var busy = false
     private val selected = LinkedHashMap<String, Dav.Item>()
     private lateinit var actions: LinearLayout
+    private lateinit var opts: android.widget.TextView
     private val trail = ArrayList<String>()
 
     private fun inbox() = File(Environment.getExternalStorageDirectory(), Environment.DIRECTORY_DOWNLOADS + "/Órbita")
@@ -69,13 +70,18 @@ class Nuvem : Activity() {
         val bar = LinearLayout(this).apply {
             setBackgroundColor(BAR); gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(6), 0)
             addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+            opts = label("Opções", 14f, GOLD).apply {
+                gravity = android.view.Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF2A2413.toInt(), 20); setPadding(dp(18), 0, dp(18), 0); visibility = View.GONE
+                setOnClickListener { choices(selected.values.toList()) }
+            }
+            addView(opts, LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(4) })
             addView(label("⋮", 26f).apply {
                 gravity = android.view.Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(); contentDescription = "Menu"
                 setOnClickListener { menu(it) }
             }, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
         list = GridView(this).apply { selector = focusable(); setDrawSelectorOnTop(true); selector.alpha = 110; setOnItemClickListener { _, _, i, _ -> tap(i) }
-            setOnItemLongClickListener { _, _, i, _ -> val it = items.getOrNull(i); if (path != null && it != null) { toggle(it); true } else false } }
+            hold { i -> val it = items.getOrNull(i); if (path != null && it != null) held(it) } }
         vista = Vista(this, list)
         actions = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER; setPadding(dp(8), dp(6), dp(8), dp(8)); visibility = View.GONE }
         setContentView(LinearLayout(this).apply {
@@ -98,7 +104,7 @@ class Nuvem : Activity() {
     private var current: Conta? = null
 
     private fun home() {
-        path = null; trail.clear(); selected.clear(); actions.visibility = View.GONE; dav = null; current = null; title.text = "Nuvem"
+        path = null; trail.clear(); selected.clear(); actions.visibility = View.GONE; opts.visibility = View.GONE; dav = null; current = null; title.text = "Nuvem"
         accounts = Contas.list(prefs)
         val rows = accounts.map { Vista.Entry(it.nome, it.nome, "", R.drawable.t_cloud) } +
             listOf("+ Google Drive", "+ Nextcloud", "+ TrueNAS / WebDAV", "OneDrive (Microsoft)").map { Vista.Entry(it, it, "", R.drawable.t_cloud) }
@@ -128,6 +134,24 @@ class Nuvem : Activity() {
             when ((d as AlertDialog).listView.getItemAtPosition(w)) { "Abrir" -> open(it); "Marcar" -> toggle(it); else -> download(listOf(it)) } }.show()
     }
 
+    private fun held(i: Dav.Item) {
+        if (selected.isNotEmpty() && i.path !in selected) toggle(i)
+        choices(if (selected.isEmpty()) listOf(i) else selected.values.toList())
+    }
+
+    /** As mesmas opções da lista do aparelho; aqui a primeira é baixar. */
+    private fun choices(pick: List<Dav.Item>) {
+        val one = pick.singleOrNull(); val picking = selected.isNotEmpty(); val l = ArrayList<Opcao>()
+        l += Opcao("Baixar para o aparelho", R.drawable.o_down) { download(pick) }
+        l += Opcao("Apagar", R.drawable.o_delete, true) { remove(pick) }
+        if (picking) l += Opcao("Selecionar tudo", R.drawable.o_check) { items.forEach { selected[it.path] = it }; show() }
+        else l += Opcao("Selecionar vários", R.drawable.o_check) { one?.let { toggle(it) } }
+        l += Opcao("Copiar", R.drawable.o_copy) { take(pick, false) }
+        l += Opcao("Mover", R.drawable.o_move) { take(pick, true) }
+        if (one != null) l += Opcao("Renomear", R.drawable.o_edit) { rename(one) }
+        options(one?.name ?: "${pick.size} itens", if (one == null) "As opções valem para todos os marcados" else if (one.folder) "Pasta" else Core.size(one.size), l)
+    }
+
     // ---------- marcar, copiar, mover, apagar ----------
     private fun toggle(i: Dav.Item) {
         if (selected.remove(i.path) == null) selected[i.path] = i
@@ -142,17 +166,13 @@ class Nuvem : Activity() {
 
     private fun bar() {
         actions.removeAllViews()
+        opts.visibility = if (selected.isNotEmpty()) View.VISIBLE else View.GONE
         fun add(t: String, run: () -> Unit) = actions.addView(label(t, 13f, GOLD).apply {
             gravity = android.view.Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF1B1B1B.toInt(), 24)
             setOnClickListener { run() }
         }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
         if (path != null && selected.isNotEmpty()) {
-            val pick = selected.values.toList()
-            add("Copiar") { take(pick, false) }
-            add("Mover") { take(pick, true) }
-            add("Baixar") { download(pick) }
-            add("Apagar") { remove(pick) }
-            if (pick.size == 1) add("Renomear") { rename(pick[0]) }
+            // As opções ficam no botão de cima e ao segurar.
         } else if (path != null && (Area.dav.isNotEmpty() || Area.files.isNotEmpty())) {
             add(if (Area.cut) "Mover para cá" else "Colar aqui") { paste() }
             add("Cancelar") { Area.clear(); bar() }

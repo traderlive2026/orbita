@@ -96,8 +96,11 @@ class Leitor(private val a: Activity, private val file: File, private val start:
     private val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCCDBB8A.toInt() }
     private var dragging = false; private var handleSeen = 0L
 
+    /** Deitado, livreto; em pé, página. Até a pessoa escolher no botão. */
+    var auto = true
+    var changed: () -> Unit = {}
     var booklet = booklet
-        set(v) { if (field != v) { field = v; full.evictAll(); sharp = emptyList(); zoom = 1f; layoutPages(current()) } }
+        set(v) { if (field != v) { val at = current(); field = v; sharp = emptyList(); zoom = 1f; layoutPages(at); changed() } }
     var night = false
         set(v) {
             field = v
@@ -142,16 +145,42 @@ class Leitor(private val a: Activity, private val file: File, private val start:
         if (width == 0) return
         p.arrange(width, height, booklet, gap); go(keep)
     }
-    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { val keep = if (ow == 0) start else current(); full.evictAll(); sharp = emptyList(); zoom = 1f; layoutPages(keep) }
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        val p = pages; sharp = emptyList()
+        if (p != null && ow == w && oh > 0 && (!booklet || zoom > 1.05f)) {
+            // Só a barra de cima apareceu ou sumiu: o mesmo ponto da página continua no meio, com a mesma aproximação.
+            val c = current(); val b = p.boxes[c].copyOf()
+            val rx = ((sx + w / 2f) / zoom - b[0]) / b[2]; val ry = ((sy + oh / 2f) / zoom - b[1]) / b[3]
+            p.arrange(w, h, booklet, gap); val n = p.boxes[c]
+            sx = (n[0] + rx * n[2]) * zoom - w / 2f; sy = (n[1] + ry * n[3]) * zoom - h / 2f
+            scroller.forceFinished(true); settle(); return
+        }
+        val keep = if (ow == 0 || p == null) start else current()
+        zoom = 1f
+        if (auto) booklet = w > h
+        layoutPages(keep)
+    }
 
     fun go(page: Int) {
         val p = pages ?: return
         scroller.forceFinished(true)
         val at = page.coerceIn(0, p.boxes.size - 1)
-        sy = if (booklet) (p.rows[p.rowOf(at)].minOf { p.boxes[it][1] + p.boxes[it][3] / 2 }) * zoom - height / 2f else (p.boxes[at][1] - gap) * zoom
+        sy = if (booklet) middle(p, p.rowOf(at)) else (p.boxes[at][1] - gap) * zoom
         settle()
     }
-    private fun turn(by: Int) { val p = pages ?: return; if (booklet) go(p.rows[(p.rowOf(current()) + by).coerceIn(0, p.rows.size - 1)].first) else go(current() + by) }
+    private fun middle(p: Paginas, row: Int) = p.boxes[p.rows[row].first].let { it[1] + it[3] / 2 } * zoom - height / 2f
+    private var aim = 0
+    private fun turn(by: Int) {
+        val p = pages ?: return
+        if (booklet) turnTo((if (moving) aim else p.rowOf(current())) + by) else go(current() + by)
+    }
+    /** Desliza até a folha: no livreto ela sempre para inteira na tela. */
+    private fun turnTo(row: Int) {
+        val p = pages ?: return
+        aim = row.coerceIn(0, p.rows.size - 1)
+        val to = middle(p, aim).coerceIn(0f, maxY())
+        scroller.forceFinished(true); moving = true; scroller.startScroll(sx.toInt(), sy.toInt(), 0, (to - sy).toInt(), 260); postInvalidateOnAnimation()
+    }
 
     private fun maxX() = maxOf(0f, width * zoom - width)
     private fun maxY() = maxOf(0f, (pages?.height ?: 0f) * zoom - height)
@@ -167,8 +196,10 @@ class Leitor(private val a: Activity, private val file: File, private val start:
         val p = pages ?: return null
         val seen = p.between(sy / zoom, (sy + height) / zoom)
         fun want(i: Int, w: Work): Job? {
-            if (i !in p.boxes.indices || i in broken || (if (w == Work.FULL) full else draft).get(i) != null || (w == Work.DRAFT && full.get(i) != null)) return null
+            if (i !in p.boxes.indices || i in broken || (w == Work.DRAFT && (draft.get(i) != null || full.get(i) != null))) return null
             val b = p.boxes[i]; val k = (if (w == Work.DRAFT) .3f else 1f) * minOf(1f, 2200f / maxOf(b[2], b[3]))
+            // A página de outro tamanho continua na tela, esticada, até a nova ficar pronta: nada pisca em branco.
+            if (w == Work.FULL) full.get(i)?.let { if (it.width == maxOf(1, (b[2] * k).toInt()) && it.height == maxOf(1, (b[3] * k).toInt())) return null }
             return Job(i, w, maxOf(1, (b[2] * k).toInt()), maxOf(1, (b[3] * k).toInt()))
         }
         for (i in seen) want(i, Work.DRAFT)?.let { return it }
@@ -179,7 +210,11 @@ class Leitor(private val a: Activity, private val file: File, private val start:
             if (i in broken || area.width() < 2 || area.height() < 2 || sharp.any { it.page == i && it.zoom == zoom && it.area.left <= area.left + 1 && it.area.top <= area.top + 1 && it.area.right >= area.right - 1 && it.area.bottom >= area.bottom - 1 }) continue
             return Job(i, Work.SHARP, maxOf(1, (area.width() * zoom).toInt()), maxOf(1, (area.height() * zoom).toInt()), zoom, area)
         }
-        for (i in listOf(seen.last + 1, seen.last + 2, seen.first - 1)) want(i, Work.FULL)?.let { return it }
+        // Só adianta o que cabe na memória junto com o que está na tela.
+        if (seen.isEmpty()) return null
+        val each = seen.maxOf { full.get(it)?.byteCount ?: 0 }
+        val spare = if (each == 0) 3 else room / each - seen.count()
+        for (i in listOf(seen.last + 1, seen.last + 2, seen.first - 1).take(maxOf(0, spare))) want(i, Work.FULL)?.let { return it }
         for (i in seen.last + 3..seen.last + 8) want(i, Work.DRAFT)?.let { return it }
         return if (measured < p.sizes.size && !moving) Job(measured, Work.SIZES, 0, 0) else null
     }
@@ -213,7 +248,7 @@ class Leitor(private val a: Activity, private val file: File, private val start:
                         sizes.forEachIndexed { k, s -> p.sizes[j.page + k] = s }
                         measured = j.page + maxOf(sizes.size, 1)
                         // Páginas de tamanhos diferentes: rearruma sem tirar a pessoa de onde está.
-                        if (changed) { val c = current(); val off = sy - p.boxes[c][1] * zoom; p.arrange(width, height, booklet, gap); sy = p.boxes[c][1] * zoom + off; full.evictAll(); sharp = emptyList(); settle() }
+                        if (changed) { val c = current(); val off = sy - p.boxes[c][1] * zoom; p.arrange(width, height, booklet, gap); sy = p.boxes[c][1] * zoom + off; sharp = emptyList(); settle() }
                     }
                     b == null -> broken.add(j.page)
                     j.work == Work.DRAFT -> draft.put(j.page, b)
@@ -254,6 +289,7 @@ class Leitor(private val a: Activity, private val file: File, private val start:
     private fun handleY() = (height - a.dp(56)) * sy / maxOf(1f, maxY())
 
     // ---------- dedos ----------
+    private var from = 0; private var flung = false; private var downX = 0f; private var downY = 0f
     private fun wake() { handleSeen = android.os.SystemClock.uptimeMillis() }
     private fun zoomTo(z: Float, x: Float, y: Float) {
         val n = z.coerceIn(1f, 8f); val cx = (sx + x) / zoom; val cy = (sy + y) / zoom
@@ -265,12 +301,16 @@ class Leitor(private val a: Activity, private val file: File, private val start:
         override fun onScaleEnd(d: ScaleGestureDetector) { pinching = false; pump() }
     }).apply { isQuickScaleEnabled = false }
     private val touch = GestureDetector(a, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean { scroller.forceFinished(true); moving = false; return true }
+        override fun onDown(e: MotionEvent): Boolean {
+            pages?.let { from = if (moving && booklet) aim else it.rowOf(current()) }
+            scroller.forceFinished(true); moving = false; flung = false; downX = e.x; downY = e.y; return true
+        }
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean { tapped(); return true }
         override fun onDoubleTap(e: MotionEvent): Boolean { zoomTo(if (zoom > 1.2f) 1f else 2.5f, e.x, e.y); return true }
         override fun onScroll(d: MotionEvent?, e: MotionEvent, dx: Float, dy: Float): Boolean { if (!pinching) { wake(); sx += dx; sy += dy; settle() }; return true }
         override fun onFling(d: MotionEvent?, e: MotionEvent, vx: Float, vy: Float): Boolean {
             if (pinching) return true
+            if (zoom < 1.05f && booklet) { flung = true; turnTo(from + if ((if (kotlin.math.abs(vx) > kotlin.math.abs(vy)) vx else vy) < 0) 1 else -1); return true }
             if (zoom < 1.05f && kotlin.math.abs(vx) > kotlin.math.abs(vy) * 1.5f) { turn(if (vx < 0) 1 else -1); return true }
             moving = true; scroller.fling(sx.toInt(), sy.toInt(), -vx.toInt(), -vy.toInt(), 0, maxX().toInt(), 0, maxY().toInt()); postInvalidateOnAnimation(); return true
         }
@@ -287,7 +327,13 @@ class Leitor(private val a: Activity, private val file: File, private val start:
             if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) dragging = false
             wake(); sy = maxY() * ((e.y - a.dp(28)) / maxOf(1, height - a.dp(56))).coerceIn(0f, 1f); settle(); return true
         }
-        pinch.onTouchEvent(e); touch.onTouchEvent(e); return true
+        pinch.onTouchEvent(e); touch.onTouchEvent(e)
+        // Soltou devagar no meio do caminho: a folha mais perto se encaixa.
+        if (e.actionMasked == MotionEvent.ACTION_UP && booklet && zoom < 1.05f && !flung && pages != null && kotlin.math.abs(e.x - downX) + kotlin.math.abs(e.y - downY) > a.dp(12)) {
+            val dx = e.x - downX
+            if (kotlin.math.abs(dx) > width / 7f && kotlin.math.abs(dx) > kotlin.math.abs(e.y - downY)) turnTo(from + if (dx < 0) 1 else -1) else turnTo(pages!!.rowOf(current()))
+        }
+        return true
     }
 
     // ---------- controle remoto ----------

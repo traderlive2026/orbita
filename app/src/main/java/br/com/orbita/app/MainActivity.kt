@@ -76,6 +76,8 @@ class MainActivity : Activity() {
     private lateinit var title: TextView
     private lateinit var body: FrameLayout
     private lateinit var actions: LinearLayout
+    /** Só aparece com itens marcados. */
+    private lateinit var opts: TextView
     private val selected = LinkedHashSet<File>()
     /** A barrinha da música que continua tocando. */
     private lateinit var song: LinearLayout
@@ -119,6 +121,11 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this).apply {
             setBackgroundColor(BAR); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), 0, dp(6), 0)
             addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            opts = label("Opções", 14f, GOLD).apply {
+                gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF2A2413.toInt(), 20); setPadding(dp(18), 0, dp(18), 0); visibility = View.GONE
+                setOnClickListener { choices(selected.toList()) }
+            }
+            addView(opts, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)).apply { marginEnd = dp(4) })
             addView(label("⋮", 26f).apply {
                 gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(); contentDescription = "Menu"
                 setOnClickListener { menu(it) }
@@ -628,7 +635,7 @@ class MainActivity : Activity() {
         val s = screen
         val looks = l.groupingBy { if (it.isDirectory) Forma.PASTA else caraDe(it.name).forma }.eachCount()
         val photo = looks[Forma.FOTO] ?: 0; val film = looks[Forma.FILME] ?: 0; val book = looks[Forma.LIVRO] ?: 0
-        val look = when { l.isEmpty() -> 0; book * 2 > l.size -> 3; (photo + film) * 2 <= l.size -> 0; film > photo -> 2; else -> 1 }
+        val look = when { l.isEmpty() -> 0; book * 2 > l.size -> 3; (photo + film) * 2 <= l.size -> 0; film > photo -> 2; else -> 1 }.let { if (it == 0 && book > 0) 3 else it }   // havendo PDF ou livro na pasta, vira estante
         // A mesma tela, do mesmo jeito: troca só o conteúdo, sem remontar a lista nem perder o lugar.
         val now = grid
         if (now != null && gridOf === s && gridLook == look && l.isNotEmpty() && now.isAttachedToWindow) {
@@ -655,7 +662,7 @@ class MainActivity : Activity() {
             override fun getView(i: Int, old: View?, p: ViewGroup) = row(files[i], look, old)
         }
         g.setOnItemClickListener { _, _, i, _ -> files.getOrNull(i)?.let { if (selected.isNotEmpty() || s.kindOf == "pick") toggle(it) else { s.focus = i; open(it) } } }
-        g.setOnItemLongClickListener { _, _, i, _ -> files.getOrNull(i)?.let { toggle(it) }; true }
+        g.hold { i -> files.getOrNull(i)?.let { held(it) } }
         grid = g; gridOf = s; gridLook = look; body.addView(g); g.setSelection(s.position); g.requestFocus(); back(g, s)
     }
 
@@ -766,12 +773,17 @@ class MainActivity : Activity() {
 
     private fun external(f: File) {
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(Arquivos.uri(f), Arquivos.type(f.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        runCatching { startActivity(i) }.onFailure { toast("Nenhum app abre este arquivo") }
+        // "Outro app" é outro mesmo: o próprio Órbita fica fora da lista.
+        val c = Intent.createChooser(i, "Abrir com").putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(android.content.ComponentName(this, Abrir::class.java)))
+        val any = packageManager.queryIntentActivities(i, 0).any { it.activityInfo.packageName != packageName }
+        if (!any) return toast("Nenhum outro app abre este arquivo")
+        runCatching { startActivity(c) }.onFailure { toast("Nenhum app abre este arquivo") }
     }
 
     // ---------- ações ----------
     private fun bar(s: Screen) {
         actions.removeAllViews()
+        opts.visibility = if (selected.isNotEmpty() && s.kindOf != "pick") View.VISIBLE else View.GONE
         fun add(t: String, run: () -> Unit) = actions.addView(label(t, 13f, GOLD).apply {
             gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF1B1B1B.toInt(), 24)
             setOnClickListener { run() }
@@ -781,14 +793,7 @@ class MainActivity : Activity() {
             val pick = selected.map { File(it.path) }
             add("Ocultar ${pick.size}") { hide(pick) }
         } else if (selected.isNotEmpty()) {
-            val pick = selected.map { File(it.path) }
-            add("Copiar") { take(pick, false) }
-            add("Mover") { take(pick, true) }
-            if (s.secret && s.kindOf != "pick") add("Mostrar") { restore(pick) }
-            else if (s.secret) add("Ocultar") { hide(pick) }
-            else { add("Enviar") { send(pick) }; add("Ocultar") { hide(pick) } }
-            add("Apagar") { delete(pick) }
-            add("Mais") { more(pick) }
+            // Com itens marcados, as opções ficam no botão de cima e ao segurar; a lista usa a tela toda.
         } else if (s.kindOf == "vault" || s.kindOf == "vaultType") {
             add("+ Adicionar") { addToVault() }
         } else if (Area.any && s.dir != null) {
@@ -917,33 +922,49 @@ class MainActivity : Activity() {
         if (fs.isEmpty()) return toast("Nada para enviar")
         if (fs.size > 200) return toast("Escolha até 200 arquivos por vez")
         val uris = ArrayList(fs.map { Arquivos.uri(it) })
-        val i = Intent(Intent.ACTION_SEND_MULTIPLE).setType(fs.map { Arquivos.type(it.name) }.distinct().singleOrNull() ?: "*/*")
-            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // Um arquivo só vai como "um": há apps que não aceitam o envio de vários e sumiriam da lista.
+        val i = (if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0]) else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris))
+            .setType(fs.map { Arquivos.type(it.name) }.distinct().singleOrNull() ?: "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         i.clipData = android.content.ClipData.newRawUri("", uris[0]).apply { uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) } }
+        // Compartilhar é com os outros apps: o próprio Órbita ("Guardar em Reservado") fica fora da lista.
+        val chooser = Intent.createChooser(i, "Compartilhar").putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(android.content.ComponentName(this, Receber::class.java)))
         // Com o Cometa instalado, vai direto para ele.
         val direct = Intent(i).setPackage(COMETA)
         if (packageManager.resolveActivity(direct, 0) != null) {
-            AlertDialog.Builder(this).setItems(arrayOf("Cometa", "Outros apps")) { _, w -> startActivity(if (w == 0) direct else Intent.createChooser(i, "Enviar")) }.show()
-        } else startActivity(Intent.createChooser(i, "Enviar"))
+            AlertDialog.Builder(this).setItems(arrayOf("Cometa", "Outros apps")) { _, w -> startActivity(if (w == 0) direct else chooser) }.show()
+        } else if (packageManager.queryIntentActivities(i, 0).none { it.activityInfo.packageName != packageName }) return toast("Nenhum outro app para compartilhar")
+        else startActivity(chooser)
         selected.clear(); render()
     }
 
-    private fun more(l: List<File>) {
-        val one = l.singleOrNull()
-        val names = mutableListOf("Selecionar tudo")
-        if (!screen.secret) names += "Compactar em ZIP"
-        if (one != null) { names += "Renomear"; names += "Detalhes" }
-        AlertDialog.Builder(this).setItems(names.toTypedArray()) { _, i ->
-            when (names[i]) {
-                "Selecionar tudo" -> { selected.addAll(files); render() }
-                "Compactar em ZIP" -> {
-                    val into = screen.dir ?: File(Data.downloads(), "Órbita")
-                    work("Compactando", "ZIP criado em ${into.name}") { changed, moved -> into.mkdirs(); changed += Zip.compress(l, into, moved) }
-                }
-                "Renomear" -> rename(one!!)
-                else -> small.execute { val n = Core.total(one!!); val from = screen; main.post { if (screen !== from) return@post; alert(one.name, "${Core.size(n)}\n\n" + if (screen.secret) "Pasta oculta" else one.parent) } }
-            }
-        }.show().mine()
+    /** Segurou um item: as opções valem para ele ou, com vários marcados, para todos. */
+    private fun held(f: File) {
+        if (screen.kindOf == "pick") return toggle(f)
+        if (selected.isNotEmpty() && f !in selected) toggle(f)
+        choices(if (selected.isEmpty()) listOf(f) else selected.toList())
+    }
+
+    /** Compartilhar primeiro, Apagar em segundo, depois o resto. */
+    private fun choices(marked: List<File>) {
+        // Quem copia, move ou apaga recebe arquivos comuns, que consultam o disco na hora (não a foto tirada pela lista).
+        val pick = marked.map { File(it.path) }; val one = marked.singleOrNull(); val file = pick.singleOrNull()
+        val picking = selected.isNotEmpty(); val hidden = screen.secret
+        val l = ArrayList<Opcao>()
+        if (hidden) l += Opcao("Mostrar (tirar do Reservado)", R.drawable.o_open) { restore(pick) } else l += Opcao("Compartilhar", R.drawable.o_share) { send(pick) }
+        l += Opcao("Apagar", R.drawable.o_delete, true) { delete(pick) }
+        if (picking) l += Opcao("Selecionar tudo", R.drawable.o_check) { selected.addAll(files); render() }
+        else l += Opcao("Selecionar vários", R.drawable.o_check) { one?.let { toggle(it) } }
+        l += Opcao("Copiar", R.drawable.o_copy) { take(pick, false) }
+        l += Opcao("Mover", R.drawable.o_move) { take(pick, true) }
+        if (!hidden) l += Opcao("Ocultar", R.drawable.o_lock) { hide(pick) }
+        if (file != null) l += Opcao("Renomear", R.drawable.o_edit) { rename(file) }
+        if (!hidden) l += Opcao("Compactar em ZIP", R.drawable.o_zip) {
+            val into = screen.dir ?: File(Data.downloads(), "Órbita")
+            work("Compactando", "ZIP criado em ${into.name}") { changed, moved -> into.mkdirs(); changed += Zip.compress(pick, into, moved) }
+        }
+        if (one != null && !one.isDirectory && !hidden) l += Opcao("Abrir em outro app", R.drawable.o_open) { external(file!!) }
+        if (file != null) l += Opcao("Detalhes", R.drawable.o_info) { small.execute { val n = Core.total(file); val from = screen; main.post { if (screen !== from) return@post; alert(file.name, "${Core.size(n)}\n\n" + if (screen.secret) "Pasta oculta" else file.parent) } } }
+        options(one?.name ?: "${marked.size} itens", if (one == null) "As opções valem para todos os marcados" else if (one.isDirectory) "Pasta" else Core.size(one.length()), l).mine()
     }
 
     private fun ask(t: String, value: String, ok: (String) -> Unit) {

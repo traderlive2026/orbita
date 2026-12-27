@@ -32,6 +32,7 @@ class DriveActivity : Activity() {
     private lateinit var vista: Vista
     private lateinit var empty: TextView
     private lateinit var actions: LinearLayout
+    private lateinit var opts: android.widget.TextView
     private var items: List<Gdrive.Item> = emptyList()
     private val selected = LinkedHashMap<String, Gdrive.Item>()
     private var drive: Gdrive? = null
@@ -44,6 +45,11 @@ class DriveActivity : Activity() {
         val bar = LinearLayout(this).apply {
             setBackgroundColor(BAR); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(6), 0)
             addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            opts = label("Opções", 14f, GOLD).apply {
+                gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF2A2413.toInt(), 20); setPadding(dp(18), 0, dp(18), 0); visibility = View.GONE
+                setOnClickListener { choices(selected.values.toList()) }
+            }
+            addView(opts, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)).apply { marginEnd = dp(4) })
             addView(label("⋮", 26f).apply {
                 gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(); contentDescription = "Menu"
                 setOnClickListener { menu(it) }
@@ -53,7 +59,7 @@ class DriveActivity : Activity() {
             selector = focusable(); setDrawSelectorOnTop(true); selector.alpha = 110
             setOnItemClickListener { _, _, i, _ -> val it = items[i]
                 if (selected.isNotEmpty()) toggle(it) else if (it.folder) { trail.add(Place(it.id, it.name)); load() } else choose(it) }
-            setOnItemLongClickListener { _, _, i, _ -> toggle(items[i]); true }
+            hold { i -> items.getOrNull(i)?.let { held(it) } }
         }
         vista = Vista(this, list)
         empty = label("", 15f, SOFT).apply { gravity = Gravity.CENTER; setPadding(dp(32), dp(32), dp(32), dp(32)) }
@@ -151,20 +157,34 @@ class DriveActivity : Activity() {
         }.show()
     }
 
+    private fun held(i: Gdrive.Item) {
+        if (selected.isNotEmpty() && i.id !in selected) toggle(i)
+        choices(if (selected.isEmpty()) listOf(i) else selected.values.toList())
+    }
+
+    /** As mesmas opções da lista do aparelho; aqui a primeira é baixar. */
+    private fun choices(pick: List<Gdrive.Item>) {
+        val one = pick.singleOrNull(); val picking = selected.isNotEmpty(); val l = ArrayList<Opcao>()
+        l += Opcao("Baixar para o aparelho", R.drawable.o_down) { download(pick) }
+        l += Opcao("Apagar", R.drawable.o_delete, true) { trash(pick) }
+        if (picking) l += Opcao("Selecionar tudo", R.drawable.o_check) { items.forEach { selected[it.id] = it }; show() }
+        else l += Opcao("Selecionar vários", R.drawable.o_check) { one?.let { toggle(it) } }
+        l += Opcao("Copiar", R.drawable.o_copy) { take(pick, false) }
+        l += Opcao("Mover", R.drawable.o_move) { take(pick, true) }
+        if (one != null) l += Opcao("Renomear", R.drawable.o_edit) { rename(one) }
+        options(one?.name ?: "${pick.size} itens", if (one == null) "As opções valem para todos os marcados" else if (one.folder) "Pasta" else Core.size(one.size), l)
+    }
+
     // ---------- ações ----------
     private fun bar() {
         actions.removeAllViews()
+        opts.visibility = if (selected.isNotEmpty()) View.VISIBLE else View.GONE
         fun add(t: String, run: () -> Unit) = actions.addView(label(t, 13f, GOLD).apply {
             gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF1B1B1B.toInt(), 24)
             setOnClickListener { run() }
         }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
         if (selected.isNotEmpty()) {
-            val pick = selected.values.toList()
-            add("Copiar") { take(pick, false) }
-            add("Mover") { take(pick, true) }
-            add("Baixar") { download(pick) }
-            add("Apagar") { trash(pick) }
-            if (pick.size == 1) add("Renomear") { rename(pick[0]) }
+            // As opções ficam no botão de cima e ao segurar.
         } else if (Area.drive.isNotEmpty() || Area.files.isNotEmpty()) {
             add(if (Area.cut) "Mover para cá" else "Colar aqui") { paste() }
             add("Cancelar") { Area.clear(); bar() }
