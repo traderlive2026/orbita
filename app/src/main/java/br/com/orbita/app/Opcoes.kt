@@ -17,7 +17,7 @@ import android.widget.ScrollView
 /** Quanto tempo segurar para as opções aparecerem. */
 const val HOLD = 1400L
 
-class Opcao(val name: String, val icon: Int, val danger: Boolean = false, val run: () -> Unit)
+class Opcao(val name: String, val icon: Int, val danger: Boolean = false, val art: android.graphics.drawable.Drawable? = null, val run: () -> Unit)
 
 /** O quadro de opções que aparece ao segurar um arquivo. */
 fun Activity.options(title: String, info: String, l: List<Opcao>): Dialog {
@@ -26,8 +26,8 @@ fun Activity.options(title: String, info: String, l: List<Opcao>): Dialog {
     for (o in l) rows.addView(LinearLayout(this).apply {
         val color = if (o.danger) 0xFFE57373.toInt() else TEXT
         gravity = Gravity.CENTER_VERTICAL; background = focusable(0, 14); isFocusable = true; isClickable = true; setPadding(dp(14), 0, dp(14), 0); contentDescription = o.name
-        addView(ImageView(this@options).apply { setImageResource(o.icon); setColorFilter(if (o.danger) color else GOLD) }, LinearLayout.LayoutParams(dp(24), dp(24)))
-        addView(label(o.name, 16f, color).apply { setPadding(dp(18), 0, 0, 0) })
+        addView(ImageView(this@options).apply { if (o.art != null) setImageDrawable(o.art) else { setImageResource(o.icon); setColorFilter(if (o.danger) color else GOLD); setPadding(dp(4), dp(4), dp(4), dp(4)) } }, LinearLayout.LayoutParams(dp(32), dp(32)))
+        addView(label(o.name, 16f, color).apply { setPadding(dp(14), 0, 0, 0) })
         setOnClickListener { d.dismiss(); o.run() }
     }, LinearLayout.LayoutParams(MATCH_PARENT, dp(50)))
     d.setContentView(LinearLayout(this).apply {

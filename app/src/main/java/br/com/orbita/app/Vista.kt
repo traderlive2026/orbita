@@ -52,7 +52,7 @@ class Vista(private val a: Activity, private val grid: GridView) {
     }
 
     fun menu(m: Menu, changed: () -> Unit) {
-        val sub = m.addSubMenu("Exibir como")
+        val sub = m.addSubMenu("Modo de exibir")
         listOf("Lista", "Ícones", "Miniaturas").forEachIndexed { i, t ->
             sub.add(1, i, i, t).setOnMenuItemClickListener { mode = i; prefs.edit().putInt("modo", i).apply(); changed(); true }
         }

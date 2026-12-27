@@ -257,7 +257,7 @@ class TelaMusica(private val a: Activity, private val back: () -> Unit) : FrameL
 
 /** O player de vídeo: tela cheia, botões que somem sozinhos, toque duplo para avançar ou voltar 10 segundos. */
 @OptIn(UnstableApi::class)
-class TelaVideo(private val a: Activity, private val list: List<Peca>, private var at: Int, private val secret: Boolean, private val back: () -> Unit, private val outside: ((Peca) -> Unit)?) : FrameLayout(a) {
+class TelaVideo(private val a: Activity, private val list: List<Peca>, private var at: Int, private val secret: Boolean, private val back: () -> Unit, private val share: ((Peca) -> Unit)?) : FrameLayout(a) {
     private val screen = SurfaceView(a)
     private val name = a.label("", 15f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
     private val note = a.label("", 16f).apply { gravity = Gravity.CENTER; visibility = GONE; setPadding(a.dp(32), 0, a.dp(32), a.dp(130)) }
@@ -284,7 +284,7 @@ class TelaVideo(private val a: Activity, private val list: List<Peca>, private v
             put(Botao(a, Botao.Forma.VOLTAR, "Voltar", back)); addView(name, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             put(Botao(a, Botao.Forma.AJUSTAR, "Preencher a tela") { fill = !fill; fit(); awake() })
             if (!a.isTv()) put(Botao(a, Botao.Forma.GIRAR, "Girar") { turned = true; turn(resources.configuration.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE); awake() })
-            if (outside != null) put(Botao(a, Botao.Forma.FORA, "Abrir em outro app") { player.pause(); outside.invoke(now) })
+            if (share != null) put(Botao(a, Botao.Forma.COMPARTILHAR, "Compartilhar") { player.pause(); share.invoke(now) })
         }
         bottom.apply {
             orientation = LinearLayout.VERTICAL; background = shade(false); setPadding(a.dp(16), a.dp(28), a.dp(16), a.dp(12))
@@ -312,7 +312,7 @@ class TelaVideo(private val a: Activity, private val list: List<Peca>, private v
         load(); post(beat); play.requestFocus()
     }
 
-    private fun say(t: String) { note.text = t + if (outside != null) "\nToque no último botão, no alto da tela, para tentar em outro app." else ""; note.visibility = VISIBLE; bars(true) }
+    private fun say(t: String) { note.text = t + if (share != null) "\nToque em Compartilhar, no alto da tela, e em \"Abrir em outro app\"." else ""; note.visibility = VISIBLE; bars(true) }
     private fun shape() { play.forma = if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) Botao.Forma.PAUSAR else Botao.Forma.TOCAR }
     private fun load() {
         note.visibility = GONE; name.text = now.name; ratio = 0f

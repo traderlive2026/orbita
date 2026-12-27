@@ -8,7 +8,7 @@ import android.view.View
 
 /** Os botões dos abridores, desenhados: nítidos em qualquer tela e iguais em todo aparelho. */
 class Botao(a: Activity, forma: Forma, dica: String, private val run: () -> Unit) : View(a) {
-    enum class Forma { VOLTAR, TOCAR, PAUSAR, PROXIMO, ANTERIOR, MAIS10, MENOS10, MISTURAR, REPETIR, REPETIR1, LIVRETO, PAGINA, NOITE, AJUSTAR, GIRAR, FORA, FECHAR }
+    enum class Forma { VOLTAR, TOCAR, PAUSAR, PROXIMO, ANTERIOR, MAIS10, MENOS10, MISTURAR, REPETIR, REPETIR1, LIVRETO, PAGINA, NOITE, AJUSTAR, GIRAR, COMPARTILHAR, FECHAR }
     var forma = forma
         set(v) { if (field != v) { field = v; invalidate() } }
     var ligado = false
@@ -48,7 +48,7 @@ class Botao(a: Activity, forma: Forma, dica: String, private val run: () -> Unit
             Forma.NOITE -> { p.style = Paint.Style.FILL; path.addCircle(0f, 0f, 9.5f, Path.Direction.CW); val q = Path().apply { addCircle(5f, -3.5f, 8.5f, Path.Direction.CW) }; path.op(q, Path.Op.DIFFERENCE); c.drawPath(path, p) }
             Forma.AJUSTAR -> { line(-10f, -3f, -10f, -8f, -5f, -8f); line(10f, -3f, 10f, -8f, 5f, -8f); line(-10f, 3f, -10f, 8f, -5f, 8f); line(10f, 3f, 10f, 8f, 5f, 8f) }
             Forma.GIRAR -> { c.save(); c.rotate(-45f); box(-5f, -9f, 5f, 9f); c.restore(); p.style = Paint.Style.STROKE; c.drawArc(-12.5f, -12.5f, 12.5f, 12.5f, -80f, 60f, false, p); c.drawArc(-12.5f, -12.5f, 12.5f, 12.5f, 100f, 60f, false, p) }
-            Forma.FORA -> { line(2f, -8f, 9f, -8f, 9f, -1f); line(9f, -8f, 0f, 1f); line(-2f, -7f, -9f, -7f, -9f, 8f, 6f, 8f, 6f, 2f) }
+            Forma.COMPARTILHAR -> { line(6.5f, -7f, -6.5f, 0f, 6.5f, 7f); p.style = Paint.Style.FILL; for ((x, y) in listOf(6.5f to -7f, -6.5f to 0f, 6.5f to 7f)) c.drawCircle(x, y, 3.6f, p) }
         }
     }
 }

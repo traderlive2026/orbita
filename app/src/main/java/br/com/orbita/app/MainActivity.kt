@@ -47,7 +47,7 @@ const val SECOND = "Reservado"
 
 class MainActivity : Activity() {
     /** Uma tela: nome, como carregar e se faz parte do cofre. */
-    class Screen(val title: String, val secret: Boolean = false, val dir: File? = null, val kindOf: String = "files", val load: () -> List<File> = { emptyList() }) {
+    class Screen(val title: String, val secret: Boolean = false, val dir: File? = null, val kindOf: String = "files", val wipe: ((List<File>) -> Unit)? = null, val load: () -> List<File> = { emptyList() }) {
         var position = 0
         var focus = -1                    // o item que foi aberto: na TV, o Voltar para nele
         var items: List<File>? = null     // o que já foi carregado: voltar para esta tela é imediato
@@ -177,7 +177,7 @@ class MainActivity : Activity() {
         Som.watchers -= songWatch
         seq++   // o que ainda estiver lendo não tenta mais mexer nesta tela
         main.removeCallbacksAndMessages(null)
-        for (e in listOf(io, stat, ahead, pictures, small)) e.shutdownNow()
+        for (e in listOf(io, stat, ahead, pictures, small, sweep)) e.shutdownNow()
     }
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
@@ -450,12 +450,13 @@ class MainActivity : Activity() {
         if (s.secret) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         title.text = if (selected.isEmpty()) s.title else "${selected.size} selecionado" + if (selected.size > 1) "s" else ""
         bar(s)
-        if (s.kindOf in listOf("home", "vault", "apps", "analysis")) grid = null
+        if (s.kindOf in listOf("home", "vault", "apps", "analysis", "clean")) grid = null
         when (s.kindOf) {
             "home" -> home()
             "vault" -> vaultTiles(s, my)
             "apps" -> apps(my)
             "analysis" -> analysis(my)
+            "clean" -> clean()
             else -> {
                 // Primeiro o que já se sabe (na hora); a leitura do disco roda atrás e só mexe na tela se algo mudou.
                 val known = s.items ?: s.dir?.takeIf { !s.secret }?.let { remembered(it) }?.also { s.items = it }
@@ -472,7 +473,7 @@ class MainActivity : Activity() {
                     android.util.Log.i("Orbita", "lista \"${s.title}\": ${l.size} itens lidos em ${android.os.SystemClock.elapsedRealtime() - t} ms" + if (known != null) " (a tela ja mostrava)" else "")
                     main.post {
                         if (my != seq) return@post
-                        if (!Core.equal(s.items, l)) { s.items = l; show(l) }
+                        if (!Core.equal(s.items, l)) { s.items = l; show(l); if (s.wipe != null) bar(s) }
                         if (s.dir != null && !s.secret) readAhead(l, my)
                     }
                 }
@@ -489,7 +490,7 @@ class MainActivity : Activity() {
 
     private fun tiles(list: List<Tile>, pie: Float = 0f): GridView {
         val g = GridView(this).apply {
-            numColumns = columns(150); setPadding(dp(8), dp(12), dp(8), dp(12)); clipToPadding = false; verticalSpacing = dp(8); selector = focusable()
+            numColumns = columns(150); setPadding(dp(4), dp(12), dp(4), dp(12)); clipToPadding = false; verticalSpacing = dp(8); selector = focusable()
             setDrawSelectorOnTop(false)
         }
         g.adapter = object : BaseAdapter() {
@@ -497,13 +498,13 @@ class MainActivity : Activity() {
             override fun getItem(i: Int) = list[i]
             override fun getItemId(i: Int) = i.toLong()
             override fun getView(i: Int, old: View?, p: ViewGroup): View {
-                val t = list[i]
+                val t = list[i]; val room = (p.width - p.paddingLeft - p.paddingRight) / columns(150) - dp(9)
                 return LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(2), dp(8), dp(2), dp(8))
                     val art: View = if (t.icon == 0) Pie(this@MainActivity, pie) else ImageView(this@MainActivity).apply { setImageResource(t.icon) }
                     addView(art, LinearLayout.LayoutParams(dp(92), dp(92)))
-                    addView(label(t.name, 14f).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
-                    addView(label(t.info, 12f, SOFT).apply { gravity = Gravity.CENTER; maxLines = 1; tag = "info$i" })
+                    addView(label(t.name, 14f).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; fit(room) })
+                    addView(label(t.info, 12f, SOFT).apply { gravity = Gravity.CENTER; maxLines = 1; tag = "info$i"; fit(room) })
                 }
             }
         }
@@ -529,7 +530,8 @@ class MainActivity : Activity() {
             Tile("Aplicativos", " ", R.drawable.t_app) { go(Screen("Aplicativos", kindOf = "apps")) },
             Tile("Novos arquivos", " ", R.drawable.t_new) { go(Screen("Novos arquivos") { Data.all(this, null, 200) }) },
             Tile("Nuvem", "Drive, OneDrive…", R.drawable.t_cloud) { startActivity(Intent(this, Nuvem::class.java)) },
-            Tile("Cometa", "Enviar e receber", R.drawable.t_cometa) { cometa() }) +
+            Tile("Cometa", "Enviar e receber", R.drawable.t_cometa) { cometa() },
+            Tile("Limpar o celular", "Repetidos e inúteis", R.drawable.t_clean) { goClean() }) +
             removable().map { (name, dir) ->
                 Tile(name, "${Core.size(dir.usableSpace)} livres", R.drawable.t_usb) { folder(dir, name) }
             }
@@ -627,15 +629,20 @@ class MainActivity : Activity() {
     private var grid: GridView? = null
 
     private var gridOf: Screen? = null
-    /** Como a lista aparece: 0 em linhas, 1 fotos, 2 filmes, 3 estante de livretos. */
+    /** Como a lista aparece: 0 em linhas, 1 fotos, 2 filmes, 3 estante de livretos, 4 ícones. */
     private var gridLook = 0
+
+    /** O "Modo de exibir" escolhido: 0 lista, 1 ícones, 2 miniaturas; -1 enquanto não escolheu. */
+    private fun mode() = prefs.getInt("exibir", -1)
 
     private fun show(l: List<File>) {
         if (selected.isNotEmpty()) selected.retainAll(l.toSet())
         val s = screen
         val looks = l.groupingBy { if (it.isDirectory) Forma.PASTA else caraDe(it.name).forma }.eachCount()
         val photo = looks[Forma.FOTO] ?: 0; val film = looks[Forma.FILME] ?: 0; val book = looks[Forma.LIVRO] ?: 0
-        val look = when { l.isEmpty() -> 0; book * 2 > l.size -> 3; (photo + film) * 2 <= l.size -> 0; film > photo -> 2; else -> 1 }.let { if (it == 0 && book > 0) 3 else it }   // havendo PDF ou livro na pasta, vira estante
+        val art = if ((photo + film) * 2 <= l.size) 3 else if (film > photo) 2 else 1
+        // O que a pessoa escolheu em "Modo de exibir" vale sempre. Sem escolha, o app decide: havendo PDF ou livro na pasta, vira estante.
+        val look = when (mode()) { 0 -> 0; 1 -> 4; 2 -> art; else -> if (l.isEmpty() || (art == 3 && book == 0)) 0 else if (book * 2 > l.size) 3 else art }
         // A mesma tela, do mesmo jeito: troca só o conteúdo, sem remontar a lista nem perder o lugar.
         val now = grid
         if (now != null && gridOf === s && gridLook == look && l.isNotEmpty() && now.isAttachedToWindow) {
@@ -651,7 +658,7 @@ class MainActivity : Activity() {
             body.addView(note(t)); grid = null; return
         }
         val g = GridView(this).apply {
-            numColumns = if (look == 1) columns(120) else if (look == 2) maxOf(2, resources.configuration.screenWidthDp / 190) else if (look == 3) columns(128) else maxOf(1, resources.configuration.screenWidthDp / 420)
+            numColumns = if (look == 1) columns(120) else if (look == 2) maxOf(2, resources.configuration.screenWidthDp / 190) else if (look == 3) columns(128) else if (look == 4) columns(96) else maxOf(1, resources.configuration.screenWidthDp / 420)
             setPadding(dp(6), dp(6), dp(6), dp(6)); clipToPadding = false; verticalSpacing = dp(4); horizontalSpacing = dp(4); selector = focusable()
             setDrawSelectorOnTop(true); selector.alpha = 110
         }
@@ -686,12 +693,12 @@ class MainActivity : Activity() {
     private fun row(f: File, look: Int, old: View?): View {
         val v = (old as? LinearLayout) ?: LinearLayout(this).apply {
             val img = ImageView(this@MainActivity)
-            val name = label("", if (look > 0) 12f else 15f).apply { if (look == 3) { setLines(2); gravity = Gravity.CENTER_HORIZONTAL } else maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }
+            val name = label("", if (look > 0) 12f else 15f).apply { if (look >= 3) { setLines(2); gravity = Gravity.CENTER_HORIZONTAL } else maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }
             val info = label("", 12f, SOFT)
             if (look > 0) {
                 orientation = LinearLayout.VERTICAL; setPadding(dp(3), dp(3), dp(3), dp(3))
-                addView(img, LinearLayout.LayoutParams(MATCH_PARENT, dp(when (look) { 1 -> 108; 2 -> 118; else -> 158 }))); addView(name)
-                if (look > 1) addView(info.apply { maxLines = 1; if (look == 3) gravity = Gravity.CENTER_HORIZONTAL })
+                addView(img, LinearLayout.LayoutParams(MATCH_PARENT, dp(when (look) { 1 -> 108; 2 -> 118; 4 -> 64; else -> 158 }))); addView(name)
+                if (look == 2 || look == 3) addView(info.apply { maxLines = 1; if (look == 3) gravity = Gravity.CENTER_HORIZONTAL })
             } else {
                 gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(6), dp(8), dp(6))
                 addView(img, LinearLayout.LayoutParams(dp(52), dp(52)))
@@ -708,7 +715,7 @@ class MainActivity : Activity() {
         r.name.text = f.name
         r.path = f.path
         val k = kind(f); val face = if (f.isDirectory) Forma.PASTA else caraDe(f.name).forma
-        val w = dp(when (look) { 0 -> 52; 1 -> 120; 2 -> 176; else -> 120 }); val h = dp(when (look) { 0 -> 52; 1 -> 108; 2 -> 118; else -> 158 })
+        val w = dp(when (look) { 0 -> 52; 1 -> 120; 2 -> 176; 4 -> 64; else -> 120 }); val h = dp(when (look) { 0 -> 52; 1 -> 108; 2 -> 118; 4 -> 64; else -> 158 })
         val key = f.path + ":" + f.lastModified() + ":" + f.length() + ":" + look
         val more = lengths.get(key)
         r.info.text = if (f.isDirectory) count(f, r) else Core.size(f.length()) + if (more.isNullOrEmpty()) "" else "  ·  $more"
@@ -719,8 +726,9 @@ class MainActivity : Activity() {
         if (cached != null) put(cached, true) else put(Arte.icon(this, f.name, f.isDirectory, w, h), false)
         // O que é oculto só tem miniatura na memória; o resto fica guardado para a próxima vez.
         val keep = if (screen.secret || inApp(f)) null else minis
-        val art = cached == null && face in listOf(Forma.FOTO, Forma.FILME, Forma.LIVRO, Forma.DISCO, Forma.APP) && plain.get(key) == null
-        val time = more == null && (k == Kind.AUDIO || k == Kind.VIDEO)
+        // Em "Ícones" aparece só o desenho do formato, sem ler o arquivo (menos o app, que tem ícone próprio).
+        val art = cached == null && (look != 4 || face == Forma.APP) && face in listOf(Forma.FOTO, Forma.FILME, Forma.LIVRO, Forma.DISCO, Forma.APP) && plain.get(key) == null
+        val time = look != 4 && more == null && (k == Kind.AUDIO || k == Kind.VIDEO)
         if (art || time) pictures.execute {
             if (r.img.tag != key) return@execute
             if (art) {
@@ -755,7 +763,8 @@ class MainActivity : Activity() {
         if (f.isDirectory) return folder(File(f.path), f.name, screen.secret)
         val k = kind(f)
         if (Core.viewable(f.name)) { val same = files.filter { kind(it) == k && Core.viewable(it.name) }.ifEmpty { listOf(f) }
-            Viewer.show(this, same.map { Peca(it) }, same.indexOf(f), screen.secret, if (screen.secret) null else { p -> p.file?.let { external(it) } }); return }
+            Viewer.show(this, same.map { Peca(it) }, same.indexOf(f), screen.secret, if (screen.secret) null else { p -> p.file?.let { external(it) } },
+                share = if (screen.secret) null else { p -> p.file?.let { send(listOf(it), true) } }); return }
         if (screen.secret) return toast("Este tipo abre em outro app. Use \"Mostrar\" para tirar do cofre.")
         if (f.extension.lowercase() == "zip") {
             AlertDialog.Builder(this).setTitle(f.name).setItems(arrayOf("Extrair aqui", "Abrir com outro app")) { _, w -> if (w == 0) extract(f) else external(f) }.show()
@@ -796,6 +805,9 @@ class MainActivity : Activity() {
             // Com itens marcados, as opções ficam no botão de cima e ao segurar; a lista usa a tela toda.
         } else if (s.kindOf == "vault" || s.kindOf == "vaultType") {
             add("+ Adicionar") { addToVault() }
+        } else if (s.wipe != null && !s.items.isNullOrEmpty()) {
+            val l = s.items!!; val sum = l.sumOf { it.length() }
+            add("Apagar tudo: ${Core.items(l.size)}" + if (sum > 0) " (${Core.size(sum)})" else "") { s.wipe.invoke(l) }
         } else if (Area.any && s.dir != null) {
             add(if (Area.cut) "Mover para cá" else "Colar aqui") { paste(s.dir) }
             add("Cancelar") { Area.clear(); bar(screen) }
@@ -917,7 +929,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun send(l: List<File>) {
+    /** [open]: veio de dentro do abridor, onde o mesmo quadro também oferece abrir em outro app. */
+    private fun send(l: List<File>, open: Boolean = false) {
         val fs = l.flatMap { leaves(it) }.filter { Arquivos.allowed(this, it) }
         if (fs.isEmpty()) return toast("Nada para enviar")
         if (fs.size > 200) return toast("Escolha até 200 arquivos por vez")
@@ -928,12 +941,19 @@ class MainActivity : Activity() {
         i.clipData = android.content.ClipData.newRawUri("", uris[0]).apply { uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) } }
         // Compartilhar é com os outros apps: o próprio Órbita ("Guardar em Reservado") fica fora da lista.
         val chooser = Intent.createChooser(i, "Compartilhar").putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(android.content.ComponentName(this, Receber::class.java)))
-        // Com o Cometa instalado, vai direto para ele.
-        val direct = Intent(i).setPackage(COMETA)
-        if (packageManager.resolveActivity(direct, 0) != null) {
-            AlertDialog.Builder(this).setItems(arrayOf("Cometa", "Outros apps")) { _, w -> startActivity(if (w == 0) direct else chooser) }.show()
-        } else if (packageManager.queryIntentActivities(i, 0).none { it.activityInfo.packageName != packageName }) return toast("Nenhum outro app para compartilhar")
-        else startActivity(chooser)
+        fun start(x: Intent) { runCatching { startActivity(x) }.onFailure { toast("Não deu para abrir esse app") } }
+        // A lista do Android muda de ordem sozinha e cada marca faz de um jeito: aqui o WhatsApp é sempre o primeiro.
+        val rows = ArrayList<Opcao>()
+        for ((name, pack) in listOf("WhatsApp" to "com.whatsapp", "WhatsApp Business" to "com.whatsapp.w4b", "Cometa" to COMETA)) {
+            val hits = packageManager.queryIntentActivities(Intent(i).setPackage(pack), 0).map { it.activityInfo }
+            // O WhatsApp tem duas entradas, a das conversas e a do Status: vai a das conversas.
+            val to = hits.firstOrNull { "ContactPicker" in it.name } ?: hits.firstOrNull() ?: continue
+            rows += Opcao(name, R.drawable.o_share, art = runCatching { packageManager.getApplicationIcon(pack) }.getOrNull()) { start(Intent(i).setClassName(to.packageName, to.name)) }
+        }
+        if (packageManager.queryIntentActivities(i, 0).any { it.activityInfo.packageName != packageName }) rows += Opcao("Outros apps", R.drawable.o_share) { start(chooser) }
+        if (open) rows += Opcao("Abrir em outro app", R.drawable.o_open) { external(fs[0]) }
+        if (rows.isEmpty()) return toast("Nenhum outro app para compartilhar")
+        if (rows.size == 1) rows[0].run() else options("Compartilhar", fs.singleOrNull()?.name ?: "${fs.size} arquivos", rows)
         selected.clear(); render()
     }
 
@@ -990,26 +1010,44 @@ class MainActivity : Activity() {
         val s = screen; val p = PopupMenu(this, at); val m = p.menu
         fun add(t: String, run: () -> Unit) = m.add(t).setOnMenuItemClickListener { run(); true }
         if (!access()) add("Permitir acesso") { askAccess() }
-        if (isTv()) add("Ajustar tela") { screenMargin() }
-        if (s.dir != null) {
-            add("Nova pasta") { ask("Nova pasta", "Nova pasta") { n -> if (!File(s.dir, n).mkdir()) toast("Não deu para criar"); forgetAll(); render() } }
-            add("Selecionar tudo") { selected.addAll(files); render() }
-            for ((k, t) in listOf("nome" to "Ordenar por nome", "data" to "Ordenar por data", "tamanho" to "Ordenar por tamanho"))
-                add(t) { prefs.edit().putString("ordem", k).apply(); stack.forEach { it.items = null }; render() }
+        fun choice(t: String, names: List<String>, now: Int, pick: (Int) -> Unit) {
+            val sub = m.addSubMenu(t)
+            names.forEachIndexed { i, n -> sub.add(1, i, i, n).setOnMenuItemClickListener { pick(i); true } }
+            sub.setGroupCheckable(1, true, true); if (now in names.indices) sub.getItem(now).isChecked = true
         }
+        // Primeiro como a pasta aparece, depois o que fazer nela, e por último o app.
+        val files = grid != null || (s.dir != null && s.kindOf == "files")
+        if (files) choice("Modo de exibir", listOf("Lista", "Ícones", "Miniaturas"), if (mode() >= 0) mode() else if (grid == null) -1 else if (gridLook == 0) 0 else 2) { i ->
+            prefs.edit().putInt("exibir", i).apply(); grid?.let { s.position = it.firstVisiblePosition }; render() }
+        if (s.dir != null && s.kindOf == "files") {
+            val by = listOf("nome", "data", "tamanho")
+            choice("Ordenar por", listOf("Nome", "Data", "Tamanho"), by.indexOf(prefs.getString("ordem", "nome"))) { i ->
+                prefs.edit().putString("ordem", by[i]).apply(); stack.forEach { it.items = null }; render() }
+        }
+        if (!s.secret) m.add("Mostrar arquivos ocultos").apply {
+            isCheckable = true; isChecked = dotted()
+            setOnMenuItemClickListener {
+                val on = !dotted(); prefs.edit().putBoolean("ocultos", on).apply(); forgetAll(); render()
+                toast(if (on) "Mostrando os arquivos ocultos" else "Arquivos ocultos escondidos"); true
+            }
+        }
+        if (s.dir != null && s.kindOf == "files") add("Nova pasta") { ask("Nova pasta", "Nova pasta") { n -> if (!File(s.dir, n).mkdir()) toast("Não deu para criar"); forgetAll(); render() } }
+        if (files && s.kindOf != "analysis") add("Selecionar tudo") { selected.addAll(this.files); render() }
         if (s.kindOf == "vault") add("Buscar no WhatsApp") { picker("Escolha no WhatsApp") { Data.whatsapp() } }
+        if (s.kindOf == "clean") add("Procurar de novo") { again() } else add("Atualizar tela") { forgetAll(); render() }
         if (s.secret) {
             add("Trocar senha") { newPassword { toast("Senha trocada") } }
             add(if (prefs.getBoolean("digital", true)) "Não usar digital" else "Usar digital") { prefs.edit().putBoolean("digital", !prefs.getBoolean("digital", true)).apply() }
             add("Fechar pasta oculta") { Area.dropSecret(this); lock() }
         } else {
-            add(if (prefs.getBoolean("ocultos", false)) "Esconder arquivos com ponto" else "Ver arquivos com ponto") {
-                prefs.edit().putBoolean("ocultos", !prefs.getBoolean("ocultos", false)).apply(); forgetAll(); render() }
-            add(if (autoOpen()) "Não abrir ao conectar pendrive" else "Abrir ao conectar pendrive/SD") { toggleAutoOpen() }
-            add("Procurar atualização") { update() }
+            if (s.kindOf != "clean") add("Limpar o celular") { goClean() }
+            val more = m.addSubMenu("Configurações")
+            fun set(t: String, run: () -> Unit) = more.add(t).setOnMenuItemClickListener { run(); true }
+            set("Abrir ao conectar pendrive") { toggleAutoOpen() }.apply { isCheckable = true; isChecked = autoOpen() }
+            if (isTv()) set("Ajustar tela") { screenMargin() }
+            set("Procurar atualização") { update() }
+            set("Sobre") { alert("Órbita ${BuildConfig.VERSION_NAME}", "Gerenciador de arquivos. Nada roda quando o app está fechado.") }
         }
-        add("Atualizar tela") { forgetAll(); render() }
-        add("Sobre") { alert("Órbita ${BuildConfig.VERSION_NAME}", "Gerenciador de arquivos. Nada roda quando o app está fechado.") }
         asking.add { p.dismiss() }; p.show()
     }
 
@@ -1068,18 +1106,106 @@ class MainActivity : Activity() {
                 if (my != seq) return@post
                 show(big)
                 val head = label(sums.joinToString("\n") { "${it.first}:  ${Core.size(it.second)}" } + "\n\nMaiores arquivos:", 14f, TEXT).apply { setPadding(dp(20), dp(12), dp(20), dp(8)) }
-                val chips = LinearLayout(this).apply { setPadding(dp(12), 0, dp(12), dp(8)) }
-                for ((name, open) in listOf<Pair<String, () -> Unit>>(
-                    "Arquivos grandes" to { go(Screen("Arquivos grandes") { Data.all(this, null).filter { it.length() >= 50L shl 20 }.sortedByDescending { it.length() } }) },
-                    "Repetidos" to { toast("Aparecem só as cópias a mais; o original fica de fora"); go(Screen("Cópias repetidas") { Limpeza.repeated(Data.all(this, null)) }) },
-                    "APKs já instalados" to { go(Screen("APKs já instalados") { Data.all(this, Kind.APK).filter { installed(it) } }) }))
-                    chips.addView(label(name, 13f, GOLD).apply {
-                        gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF1B1B1B.toInt(), 24)
-                        setOnClickListener { open() }
-                    }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
+                fun chip(name: String, main: Boolean, open: () -> Unit) = label(name, if (main) 15f else 13f, if (main) BG else GOLD).apply {
+                    gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(if (main) GOLD else 0xFF1B1B1B.toInt(), 24)
+                    // Com o controle remoto em cima, o fundo escurece: a letra acompanha.
+                    if (main) setOnFocusChangeListener { _, on -> setTextColor(if (on) GOLD else BG) }
+                    setOnClickListener { open() }
+                }
+                val chips = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(14), dp(8))
+                    addView(chip("Limpar o celular", true) { goClean() }, LinearLayout.LayoutParams(MATCH_PARENT, dp(50)))
+                    addView(chip("Arquivos grandes", false) { go(Screen("Arquivos grandes") { Data.all(this@MainActivity, null).filter { it.length() >= 50L shl 20 }.sortedByDescending { it.length() } }) },
+                        LinearLayout.LayoutParams(MATCH_PARENT, dp(44)).apply { topMargin = dp(6) })
+                }
                 val list = body.getChildAt(0); body.removeAllViews()
                 body.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(head); addView(chips); addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)) })
             }
+        }
+    }
+
+    // ---------- limpar o celular ----------
+    private var found: Limpeza.Achados? = null
+    @Volatile private var looking = false
+    private val sweep = Executors.newSingleThreadExecutor()
+    private var step: TextView? = null
+
+    private fun goClean() { if (!looking) found = null; go(Screen("Limpar o celular", kindOf = "clean")) }
+    private fun again() { if (!looking) { found = null; render() } }
+
+    private fun clean() {
+        body.removeAllViews()
+        if (!access()) { body.addView(note("Sem permissão para ver os arquivos.\nToque em ⋮ e em \"Permitir acesso\".")); return }
+        found?.let { return cleanCards(it) }
+        val t = note("Procurando arquivos repetidos e inúteis…"); step = t; body.addView(t)
+        if (looking) return
+        looking = true
+        sweep.execute {
+            val r = runCatching {
+                Limpeza.look(Data.root(), Data.all(this, null), { installed(it) }) { done, all -> main.post { step?.text = "Comparando os arquivos: $done de $all" } }
+            }.onFailure { android.util.Log.w("Orbita", "limpeza", it) }.getOrNull()
+            main.post {
+                looking = false; step = null
+                if (isDestroyed) return@post
+                found = r
+                if (screen.kindOf != "clean") return@post
+                if (r == null) { body.removeAllViews(); body.addView(note("Não deu para terminar a busca.\nToque em ⋮ e em \"Procurar de novo\".")) } else render()
+            }
+        }
+    }
+
+    private fun cleanCards(r: Limpeza.Achados) {
+        val copies = r.copies(); val temp = r.temp.still(); val apks = r.apks.still(); val empty = r.empty.still()
+        val useless = temp + apks + empty; val sum = (copies + temp + apks).distinctBy { it.path }.sumOf { it.length() }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(24)) }
+        col.addView(label(Core.size(sum), 34f, GOLD).apply { gravity = Gravity.CENTER; setTypeface(typeface, android.graphics.Typeface.BOLD) })
+        col.addView(label(if (copies.isEmpty() && useless.isEmpty()) "Nada para limpar. O celular está em ordem." else "é o que dá para liberar. Nada é apagado sem você confirmar.", 14f, SOFT).apply { gravity = Gravity.CENTER; setPadding(0, dp(2), 0, dp(14)) })
+        fun card(t: String, info: String, rows: List<Pair<String, List<File>>>, button: String, wipe: (List<File>) -> Unit, all: List<File>) {
+            if (all.isEmpty()) return
+            col.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(14), dp(8), dp(12))
+                background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(BAR) }
+                addView(label(t, 17f).apply { setPadding(dp(10), 0, dp(10), 0); setTypeface(typeface, android.graphics.Typeface.BOLD) })
+                addView(label(info, 13f, SOFT).apply { setPadding(dp(10), dp(2), dp(10), dp(6)) })
+                for ((name, l) in rows) if (l.isNotEmpty()) addView(LinearLayout(this@MainActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL; isFocusable = true; isClickable = true; background = focusable(0, 12); setPadding(dp(10), 0, dp(10), 0); contentDescription = name
+                    val bytes = l.sumOf { it.length() }
+                    addView(label(name, 15f), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    addView(label("${l.size}" + (if (bytes > 0) "  ·  ${Core.size(bytes)}" else "") + "   ›", 14f, SOFT))
+                    val paths = l.map { it.path }.toSet()
+                    setOnClickListener { go(Screen(name, wipe = wipe) { l.still().filter { it.path in paths } }) }
+                }, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
+                addView(label(button, 15f, 0xFFE57373.toInt()).apply {
+                    gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0xFF2C1A1A.toInt(), 24); setOnClickListener { wipe(all) }
+                }, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { topMargin = dp(8); marginStart = dp(6); marginEnd = dp(6) })
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(14) })
+        }
+        val by = copies.groupBy { kind(it) }
+        card("Arquivos repetidos", "Só as cópias a mais. De cada arquivo, um sempre fica.",
+            listOf("Vídeos repetidos" to Kind.VIDEO, "Fotos repetidas" to Kind.IMAGE, "Músicas e áudios repetidos" to Kind.AUDIO, "Documentos repetidos" to Kind.DOC, "Instaladores repetidos" to Kind.APK, "Outros repetidos" to Kind.OTHER).map { (n, k) -> n to by[k].orEmpty() },
+            "Apagar todas as cópias (${copies.size})", { wipeCopies(it) }, copies)
+        card("Arquivos inúteis", "Restos que os apps deixaram para trás.",
+            listOf("Temporários e downloads pela metade" to temp, "Instaladores de apps já instalados" to apks, "Pastas vazias" to empty),
+            "Apagar tudo em definitivo (${useless.size})", { wipeUseless(it) }, useless)
+        body.addView(android.widget.ScrollView(this).apply { addView(col) })
+    }
+    private fun List<File>.still() = filter { File(it.path).exists() }
+
+    private fun wipeText(l: List<File>, end: String) = "Libera ${Core.size(l.sumOf { it.length() })}. Não dá para desfazer.\n\n" + l.take(5).joinToString("\n") { it.name } + (if (l.size > 5) "\n… e mais ${l.size - 5}" else "") + end
+
+    private fun wipeCopies(l: List<File>) {
+        val r = found ?: return
+        val whats = if (l.any { "whatsapp" in it.path.lowercase() }) "\n\nAlgumas estão nas pastas do WhatsApp: a foto ou o vídeo pode deixar de abrir na conversa." else ""
+        confirm("Apagar ${l.size} " + (if (l.size == 1) "cópia?" else "cópias?"), wipeText(l, "\n\nUm exemplar de cada continua no celular.$whats"), "Apagar") { wipe(l) { r.safe(it) } }
+    }
+    private fun wipeUseless(l: List<File>) = confirm("Apagar ${Core.items(l.size)}?", wipeText(l, ""), "Apagar tudo") { wipe(l) { true } }
+
+    /** Apaga um a um. O que mudou desde a busca, ou não deixa apagar, fica onde está e é avisado no fim. */
+    private fun wipe(l: List<File>, ok: (File) -> Boolean) {
+        var kept = 0; var freed = 0L
+        work("Limpando", "", { toast("Liberado: ${Core.size(freed)}" + if (kept > 0) ". $kept ficaram, porque mudaram ou não puderam ser apagados." else "") }) { changed, _ ->
+            // delete() de pasta só funciona se ela estiver mesmo vazia.
+            for (e in l) { val f = File(e.path); val n = if (f.isDirectory) 0 else f.length(); if (ok(e) && f.delete()) { freed += n; changed += f } else if (f.exists()) kept++ }
         }
     }
 

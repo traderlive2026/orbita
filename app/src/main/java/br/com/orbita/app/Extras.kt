@@ -9,26 +9,74 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 object Limpeza {
-    private fun mark(f: File): String {
+    private fun mark(f: File, part: Boolean = false): String {
         val md = MessageDigest.getInstance("SHA-256")
-        f.inputStream().use { i -> val b = ByteArray(1 shl 16); while (true) { val n = i.read(b); if (n < 0) break; md.update(b, 0, n) } }
+        java.io.RandomAccessFile(f.path, "r").use { r ->
+            val b = ByteArray(1 shl 17)
+            if (part) {
+                // Só o começo e o fim: basta para separar quase tudo o que é diferente sem ler vídeos inteiros.
+                val n = r.read(b); if (n > 0) md.update(b, 0, n)
+                r.seek(maxOf(0L, r.length() - b.size)); val e = r.read(b); if (e > 0) md.update(b, 0, e)
+            } else while (true) {
+                if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
+                val n = r.read(b); if (n < 0) break; md.update(b, 0, n)
+            }
+        }
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    /**
-     * Só as cópias a mais: de cada conteúdo igual, o arquivo mais antigo fica de fora da lista,
-     * então apagar tudo o que aparece nunca apaga o último exemplar.
-     */
-    fun repeated(files: List<File>): List<File> {
-        val out = ArrayList<File>()
-        val sizes = files.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.path) }.groupBy { it.length() }
-        for ((size, same) in sizes.entries.sortedByDescending { it.key }) {
-            if (size <= 0 || same.size < 2) continue
-            // O conteúdo só é lido quando o tamanho empata.
-            for (group in same.groupBy { runCatching { mark(it) }.getOrNull() }.filterKeys { it != null }.values)
-                if (group.size > 1) out.addAll(group.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.path.length }).drop(1))
+    /** Arquivos de conteúdo igual. O que fica é o mais antigo; [copies] são os outros. */
+    class Grupo(val keep: Entry, val copies: List<Entry>)
+
+    fun groups(files: List<File>, step: (Int, Int) -> Unit = { _, _ -> }): List<Grupo> {
+        val out = ArrayList<Grupo>()
+        val same = files.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.path) }.groupBy { it.length() }.filter { it.key > 0 && it.value.size > 1 }
+        val all = same.values.sumOf { it.size }; var done = 0
+        fun split(l: List<File>, part: Boolean) = l.groupBy { runCatching { mark(it, part) }.getOrNull() }.filterKeys { it != null }.values.filter { it.size > 1 }
+        for ((_, l) in same.entries.sortedByDescending { it.key }) {
+            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
+            // O conteúdo só é lido quando o tamanho empata, e inteiro só quando o começo e o fim também empatam.
+            for (maybe in split(l, true)) for (g in split(maybe, false)) {
+                val s = g.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.path.length }).map { Core.entry(it.path) }
+                out += Grupo(s[0], s.drop(1))
+            }
+            done += l.size; step(done, all)
         }
         return out
+    }
+
+    /** Só as cópias a mais: apagar tudo o que aparece aqui nunca apaga o último exemplar. */
+    fun repeated(files: List<File>): List<File> = groups(files).flatMap { it.copies }
+
+    class Achados(val groups: List<Grupo>, val temp: List<File>, val apks: List<File>, val empty: List<File>) {
+        private val byCopy = HashMap<String, Grupo>().apply { for (g in groups) for (c in g.copies) put(c.path, g) }
+        fun copies(): List<File> = groups.filter { File(it.keep.path).exists() }.flatMap { g -> g.copies.filter { File(it.path).exists() } }
+        private fun same(e: Entry) = Core.entry(e.path).let { File(e.path).isFile && it.length() == e.length() && it.lastModified() == e.lastModified() }
+        /** Na hora de apagar, confere de novo: o exemplar que fica continua lá, e nenhum dos dois mudou desde a comparação. */
+        fun safe(f: File): Boolean { val g = byCopy[f.path] ?: return false; return same(g.keep) && same(g.copies.first { it.path == f.path }) }
+    }
+
+    private val LEFT = setOf("tmp", "temp", "crdownload", "part", "partial")
+    private const val DAY = 86_400_000L
+
+    fun look(root: File, files: List<File>, installed: (File) -> Boolean, step: (Int, Int) -> Unit = { _, _ -> }): Achados {
+        val temp = ArrayList<File>(); val empty = ArrayList<File>(); val old = System.currentTimeMillis() - DAY
+        // A pasta Android é dos apps, e as que começam com ponto são guardadas por eles: não entram. A exceção são as miniaturas, que o Android refaz.
+        fun walk(d: File, depth: Int, minis: Boolean) {
+            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
+            val l = Core.entries(d) ?: return
+            for (e in l) {
+                if (e.isDirectory) {
+                    if (depth == 0 && e.name.equals("Android", true)) continue
+                    if (e.name == ".thumbnails") { walk(e, depth + 1, true); continue }
+                    if (e.name.startsWith(".") || depth > 30) continue
+                    // As pastas da raiz (Músicas, Documentos…) ficam, mesmo vazias. O que é de hoje também.
+                    if (depth > 0 && e.lastModified() < old && File(e.path).list()?.isEmpty() == true) empty += e else walk(e, depth + 1, minis)
+                } else if (e.lastModified() < old && !e.name.startsWith(".") && (if (minis) kindOf(e.name) == Kind.IMAGE else e.length() == 0L || e.name.substringAfterLast('.', "").lowercase() in LEFT)) temp += e
+            }
+        }
+        walk(root, 0, false)
+        return Achados(groups(files, step), temp.sortedByDescending { it.length() }, files.filter { kindOf(it.name) == Kind.APK && installed(it) }, empty)
     }
 }
 

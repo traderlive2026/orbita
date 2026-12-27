@@ -27,7 +27,7 @@ object Viewer {
     fun close() { open?.dismiss() }
 
     /** [outside]: como abrir em outro app; nulo quando não pode. [gone]: o que fazer ao fechar. */
-    fun show(a: Activity, same: List<Peca>, start: Int, hidden: Boolean, outside: ((Peca) -> Unit)? = null, gone: () -> Unit = {}) {
+    fun show(a: Activity, same: List<Peca>, start: Int, hidden: Boolean, outside: ((Peca) -> Unit)? = null, gone: () -> Unit = {}, share: ((Peca) -> Unit)? = null) {
         if (a.isFinishing || same.isEmpty()) return
         close()
         val d = Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen); val w = d.window!!
@@ -39,9 +39,9 @@ object Viewer {
         var video: TelaVideo? = null; var end: () -> Unit = {}; var step: ((Int) -> Unit)? = null
         val back = { d.dismiss() }
         val body: View = when {
-            kindOf(f.name) == Kind.VIDEO -> TelaVideo(a, same, at, hidden, back, outside).also { video = it; end = { it.close() } }
+            kindOf(f.name) == Kind.VIDEO -> TelaVideo(a, same, at, hidden, back, share).also { video = it; end = { it.close() } }
             kindOf(f.name) == Kind.AUDIO -> { if (hidden || Som.secret || f.file == null || Som.now?.file?.path != f.file.path || Som.error != null) Som.play(a, same, at, hidden) else if (Som.player?.isPlaying == false) Som.toggle(); if (hidden || f.file == null) end = { Som.stop() }; TelaMusica(a, back) }
-            ext == "pdf" -> pdf(a, f, hidden, back, outside) { end = it }
+            ext == "pdf" -> pdf(a, f, hidden, back, outside, share) { end = it }
             ext in Core.TEXTS -> text(a, f, back)
             else -> photos(a, same, at, back) { step = it }
         }
@@ -90,8 +90,8 @@ object Viewer {
         keys.forEach { put(it) }
     }
 
-    private fun pdf(a: Activity, f: Peca, hidden: Boolean, back: () -> Unit, outside: ((Peca) -> Unit)?, end: (() -> Unit) -> Unit): View {
-        val root = FrameLayout(a); val prefs = a.getSharedPreferences("paradas", 0)
+    private fun pdf(a: Activity, f: Peca, hidden: Boolean, back: () -> Unit, outside: ((Peca) -> Unit)?, share: ((Peca) -> Unit)?, end: (() -> Unit) -> Unit): View {
+        val root = FrameLayout(a)
         lateinit var read: Leitor; lateinit var top: View
         val count = a.label("", 13f).apply { background = a.focusable(0xD91E1E1E.toInt(), 20); setPadding(a.dp(14), a.dp(7), a.dp(14), a.dp(7)); isFocusable = true; isClickable = true; visibility = View.GONE }
         var pages = 0
@@ -107,9 +107,13 @@ object Viewer {
         lateinit var way: Botao; lateinit var moon: Botao
         way = Botao(a, if (wide) Botao.Forma.PAGINA else Botao.Forma.LIVRETO, "Livreto ou página") { read.auto = false; read.booklet = !read.booklet; read.requestFocus() }
         read.changed = { way.forma = if (read.booklet) Botao.Forma.PAGINA else Botao.Forma.LIVRETO }
-        moon = Botao(a, Botao.Forma.NOITE, "Modo noite") { read.night = !read.night; moon.ligado = read.night; prefs.edit().putBoolean("noite", read.night).apply() }
-        if (prefs.getBoolean("noite", false)) { read.night = true; moon.ligado = true }
-        top = if (outside == null) bar(a, f.name, back, way, moon) else bar(a, f.name, back, way, moon, Botao(a, Botao.Forma.FORA, "Abrir em outro app") { outside(f) })
+        // Todo PDF abre em sépia; a lua troca para claro ou escuro enquanto ele estiver aberto.
+        moon = Botao(a, Botao.Forma.NOITE, "Cor da página") {
+            val p = android.widget.PopupMenu(a, moon)
+            Leitor.Tom.entries.forEachIndexed { i, t -> p.menu.add(1, i, i, t.nome).setOnMenuItemClickListener { read.tom = t; moon.ligado = t == Leitor.Tom.ESCURO; read.requestFocus(); true } }
+            p.menu.setGroupCheckable(1, true, true); p.menu.getItem(read.tom.ordinal).isChecked = true; p.show()
+        }
+        top = if (share == null) bar(a, f.name, back, way, moon) else bar(a, f.name, back, way, moon, Botao(a, Botao.Forma.COMPARTILHAR, "Compartilhar") { share(f) })
         count.setOnClickListener {
             val e = EditText(a).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; hint = "1 a $pages" }
             AlertDialog.Builder(a).setTitle("Ir para a página").setView(FrameLayout(a).apply { setPadding(a.dp(20), a.dp(8), a.dp(20), 0); addView(e) })

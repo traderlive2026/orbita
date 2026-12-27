@@ -36,7 +36,9 @@ class Paginas(count: Int, first: Pair<Int, Int>) {
     fun arrange(w: Int, h: Int, booklet: Boolean, gap: Float) {
         val n = sizes.size
         rows = if (!booklet) (0 until n).map { it..it } else listOf(0..0) + (1 until n step 2).map { it..minOf(it + 1, n - 1) }
-        var y = gap
+        // A primeira e a última página também podem parar no meio da tela, mesmo quando são menores que ela.
+        fun edge(p: Int) = maxOf(gap, (h - minOf(w - 2 * gap, h * 1.15f) * sizes[p].second / sizes[p].first) / 2)
+        var y = if (booklet) gap else edge(0)
         for (r in rows) {
             val tall = r.maxOf { sizes[it].second }.toFloat()
             // Numa mesma folha as duas páginas ficam com a mesma altura.
@@ -48,7 +50,7 @@ class Paginas(count: Int, first: Pair<Int, Int>) {
             for ((k, p) in r.withIndex()) { boxes[p].let { it[0] = x; it[1] = y + (slot - rowH) / 2; it[2] = wide[k] * scale; it[3] = rowH }; x += wide[k] * scale }
             y += slot + gap
         }
-        height = y
+        height = if (booklet) y else y - gap + edge(n - 1)
     }
 
     fun rowOf(page: Int) = rows.indexOfFirst { page in it }.coerceAtLeast(0)
@@ -85,6 +87,8 @@ class Leitor(private val a: Activity, private val file: File, private val start:
     private val draft = object : LruCache<Int, Bitmap>(room / 6) { override fun sizeOf(k: Int, v: Bitmap) = v.byteCount }
     private val broken = HashSet<Int>()
     private var sharp: List<Sharp> = emptyList()
+    /** Aproximação em que faltou memória para a versão nítida: não insiste. */
+    private var sharpless = 0f
 
     private var zoom = 1f; private var sx = 0f; private var sy = 0f
     private var last = -1; private var moving = false; private var pinching = false
@@ -93,6 +97,7 @@ class Leitor(private val a: Activity, private val file: File, private val start:
     private val paper = Paint().apply { color = -1 }
     private val ink = Paint(Paint.FILTER_BITMAP_FLAG)
     private val fold = Paint()
+    private val soft = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; textSize = a.dp(15).toFloat() }
     private val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCCDBB8A.toInt() }
     private var dragging = false; private var handleSeen = 0L
 
@@ -101,14 +106,19 @@ class Leitor(private val a: Activity, private val file: File, private val start:
     var changed: () -> Unit = {}
     var booklet = booklet
         set(v) { if (field != v) { val at = current(); field = v; sharp = emptyList(); zoom = 1f; layoutPages(at); changed() } }
-    var night = false
+    /** A cor da página: o branco vira [paper] e o preto vira a cor da letra. */
+    enum class Tom(val nome: String, val paper: Int, val ink: Int) { SEPIA("Sépia", 0xFFF4E8D0.toInt(), 0xFF2E2214.toInt()), CLARO("Claro", -1, 0xFF000000.toInt()), ESCURO("Escuro", 0xFF0B0600.toInt(), 0xFFEBE6DC.toInt()) }
+    var tom = Tom.CLARO
         set(v) {
             field = v
-            ink.colorFilter = if (v) ColorMatrixColorFilter(ColorMatrix(floatArrayOf(-.88f, 0f, 0f, 0f, 235f, 0f, -.88f, 0f, 0f, 230f, 0f, 0f, -.88f, 0f, 220f, 0f, 0f, 0f, 1f, 0f))) else null
-            paper.color = if (v) 0xFF141414.toInt() else -1; invalidate()
+            fun k(s: Int) = (v.paper shr s and 255) to (v.ink shr s and 255)
+            ink.colorFilter = if (v == Tom.CLARO) null else ColorMatrixColorFilter(ColorMatrix(FloatArray(20).also { m ->
+                for ((i, s) in listOf(16, 8, 0).withIndex()) { val (p, t) = k(s); m[i * 6] = (p - t) / 255f; m[i * 5 + 4] = t.toFloat() }; m[18] = 1f }))
+            paper.color = v.paper; soft.color = v.ink and 0xFFFFFF or (0x90 shl 24); invalidate()
         }
 
     init {
+        tom = Tom.SEPIA
         isFocusable = true; isFocusableInTouchMode = true; setBackgroundColor(0xFF1A1A1A.toInt())
         if (android.os.Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
         worker.execute {
@@ -146,7 +156,7 @@ class Leitor(private val a: Activity, private val file: File, private val start:
         p.arrange(width, height, booklet, gap); go(keep)
     }
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        val p = pages; sharp = emptyList()
+        val p = pages; sharp = emptyList(); side = 0f; slipping = false
         if (p != null && ow == w && oh > 0 && (!booklet || zoom > 1.05f)) {
             // Só a barra de cima apareceu ou sumiu: o mesmo ponto da página continua no meio, com a mesma aproximação.
             val c = current(); val b = p.boxes[c].copyOf()
@@ -164,15 +174,44 @@ class Leitor(private val a: Activity, private val file: File, private val start:
     fun go(page: Int) {
         val p = pages ?: return
         scroller.forceFinished(true)
+        side = 0f; slipping = false
         val at = page.coerceIn(0, p.boxes.size - 1)
-        sy = if (booklet) middle(p, p.rowOf(at)) else (p.boxes[at][1] - gap) * zoom
+        sy = place(p, if (booklet) p.rowOf(at) else at)
         settle()
     }
     private fun middle(p: Paginas, row: Int) = p.boxes[p.rows[row].first].let { it[1] + it[3] / 2 } * zoom - height / 2f
+    // Folha é o que se vira de uma vez: no livreto, um par de páginas; no modo página, uma página.
+    private fun sheet(p: Paginas) = if (booklet) p.rowOf(current()) else current()
+    private fun sheets(p: Paginas) = if (booklet) p.rows.size else p.boxes.size
+    /** A altura em que a folha fica certa na tela: no meio, ou pelo começo quando é maior que a tela. */
+    private fun place(p: Paginas, i: Int): Float {
+        val b = p.boxes[if (booklet) p.rows[i].first else i]
+        return (if (booklet || b[3] * zoom < height) (b[1] + b[3] / 2) * zoom - height / 2f else (b[1] - gap) * zoom).coerceIn(0f, maxY())
+    }
+
+    // ---------- virar de lado ----------
+    private var side = 0f; private var base = 0; private var slipTo = -1; private var slipping = false; private var axis = 0; private var flingX = 0f
+    private val slip = OverScroller(a, android.view.animation.DecelerateInterpolator())
+    /** A folha que está entrando pelo lado. */
+    private fun coming(p: Paginas): Int? = if (side == 0f) null else (base + if (side < 0) 1 else -1).takeIf { it in 0 until sheets(p) }
+    /** Termina na hora a virada que estava no meio. */
+    private fun land() {
+        val p = pages ?: return
+        if (!slipping) return
+        slip.forceFinished(true); slipping = false; side = 0f
+        if (slipTo >= 0) { sy = place(p, slipTo.coerceIn(0, sheets(p) - 1)); if (zoom < 1.05f) sx = 0f }
+        settle()
+    }
+    private fun slide(by: Int) {
+        val p = pages ?: return
+        slipTo = if (by != 0 && base + by in 0 until sheets(p)) base + by else -1
+        if (slipTo < 0 && side == 0f) return
+        slipping = true; slip.startScroll(side.toInt(), 0, ((if (slipTo < 0) 0f else -by * width.toFloat()) - side).toInt(), 0, 260); postInvalidateOnAnimation(); pump()
+    }
     private var aim = 0
     private fun turn(by: Int) {
         val p = pages ?: return
-        if (booklet) turnTo((if (moving) aim else p.rowOf(current())) + by) else go(current() + by)
+        land(); scroller.forceFinished(true); moving = false; base = sheet(p); if (base + by in 0 until sheets(p)) { side = if (by > 0) -1f else 1f; slide(by) }
     }
     /** Desliza até a folha: no livreto ela sempre para inteira na tela. */
     private fun turnTo(row: Int) {
@@ -203,8 +242,12 @@ class Leitor(private val a: Activity, private val file: File, private val start:
             return Job(i, w, maxOf(1, (b[2] * k).toInt()), maxOf(1, (b[3] * k).toInt()))
         }
         for (i in seen) want(i, Work.DRAFT)?.let { return it }
+        // Virando de lado, a folha que está entrando também precisa aparecer.
+        val enter = coming(p)?.let { val y = place(p, it); p.between(y / zoom, (y + height) / zoom) } ?: IntRange.EMPTY
+        for (i in enter) want(i, Work.DRAFT)?.let { return it }
         for (i in seen) want(i, Work.FULL)?.let { return it }
-        if (zoom > 1.05f && !moving && !pinching) for (i in seen) {
+        for (i in enter) want(i, Work.FULL)?.let { return it }
+        if (zoom > 1.05f && zoom != sharpless && !moving && !pinching) for (i in seen) {
             val b = p.boxes[i]
             val area = RectF(maxOf(b[0], sx / zoom), maxOf(b[1], sy / zoom), minOf(b[0] + b[2], (sx + width) / zoom), minOf(b[1] + b[3], (sy + height) / zoom))
             if (i in broken || area.width() < 2 || area.height() < 2 || sharp.any { it.page == i && it.zoom == zoom && it.area.left <= area.left + 1 && it.area.top <= area.top + 1 && it.area.right >= area.right - 1 && it.area.bottom >= area.bottom - 1 }) continue
@@ -216,7 +259,7 @@ class Leitor(private val a: Activity, private val file: File, private val start:
         val spare = if (each == 0) 3 else room / each - seen.count()
         for (i in listOf(seen.last + 1, seen.last + 2, seen.first - 1).take(maxOf(0, spare))) want(i, Work.FULL)?.let { return it }
         for (i in seen.last + 3..seen.last + 8) want(i, Work.DRAFT)?.let { return it }
-        return if (measured < p.sizes.size && !moving) Job(measured, Work.SIZES, 0, 0) else null
+        return if (measured < p.sizes.size && !moving && side == 0f) Job(measured, Work.SIZES, 0, 0) else null
     }
 
     private fun pump() {
@@ -229,14 +272,15 @@ class Leitor(private val a: Activity, private val file: File, private val start:
             var bmp: Bitmap? = null; val sizes = ArrayList<Pair<Int, Int>>()
             runCatching {
                 if (j.work == Work.SIZES) for (i in j.page until minOf(j.page + 40, p.sizes.size)) sizes += runCatching { r.openPage(i).use { it.width to it.height } }.getOrDefault(p.sizes[i])
-                else r.openPage(j.page).use { g ->
-                    val b = Bitmap.createBitmap(j.w, j.h, Bitmap.Config.ARGB_8888); b.eraseColor(-1)
+                // Página pesada demais para a memória: tenta de novo com metade do tamanho antes de desistir.
+                else for (k in if (j.work == Work.FULL) listOf(1, 2, 4) else listOf(1)) { val ok = runCatching { r.openPage(j.page).use { g ->
+                    val b = Bitmap.createBitmap(maxOf(1, j.w / k), maxOf(1, j.h / k), Bitmap.Config.ARGB_8888); b.eraseColor(-1)
                     val m = if (j.area == null) null else Matrix().apply {
                         setScale(box[2] * j.zoom / g.width, box[3] * j.zoom / g.height)
                         postTranslate((box[0] - j.area.left) * j.zoom, (box[1] - j.area.top) * j.zoom)
                     }
                     g.render(b, null, m, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY); bmp = b
-                }
+                } }.onFailure { android.util.Log.w("Orbita", "pdf: página ${j.page + 1}, ${j.w / k}x${j.h / k}", it) }.isSuccess; if (ok) break }
             }
             main.post {
                 busy = false
@@ -250,9 +294,9 @@ class Leitor(private val a: Activity, private val file: File, private val start:
                         // Páginas de tamanhos diferentes: rearruma sem tirar a pessoa de onde está.
                         if (changed) { val c = current(); val off = sy - p.boxes[c][1] * zoom; p.arrange(width, height, booklet, gap); sy = p.boxes[c][1] * zoom + off; sharp = emptyList(); settle() }
                     }
-                    b == null -> broken.add(j.page)
+                    b == null -> if (j.work == Work.FULL || j.work == Work.DRAFT) broken.add(j.page) else sharpless = zoom
                     j.work == Work.DRAFT -> draft.put(j.page, b)
-                    j.work == Work.FULL -> full.put(j.page, b)
+                    j.work == Work.FULL -> { full.put(j.page, b); if (b.width != j.w) broken.add(j.page) }
                     else -> if (j.zoom == zoom) sharp = sharp.filter { it.page != j.page && it.zoom == zoom }.takeLast(2) + Sharp(j.page, j.zoom, j.area!!, b)
                 }
                 invalidate(); pump()
@@ -263,12 +307,31 @@ class Leitor(private val a: Activity, private val file: File, private val start:
     private val box = RectF()
     override fun onDraw(c: Canvas) {
         val p = pages ?: return
+        if (side == 0f) sheet(c, p, sy) else {
+            c.save(); c.translate(side, 0f); sheet(c, p, sy); c.restore()
+            coming(p)?.let { c.save(); c.translate(side + if (side < 0) width else -width, 0f); sheet(c, p, place(p, it)); c.restore() }
+        }
+        val idle = android.os.SystemClock.uptimeMillis() - handleSeen
+        if (p.boxes.size > 3 && maxY() > 0 && (dragging || idle < 1600)) {
+            val y = handleY(); val w = if (dragging) a.dp(8) else a.dp(5)
+            c.drawRoundRect(width - w - a.dp(3).toFloat(), y, width - a.dp(3).toFloat(), y + a.dp(56), w / 2f, w / 2f, handle)
+            if (!dragging) postInvalidateDelayed(1700 - idle)
+        }
+    }
+    private val blank = HashMap<Int, Long>()
+    private fun sheet(c: Canvas, p: Paginas, sy: Float) {
         val seen = p.between(sy / zoom, (sy + height) / zoom)
         for (i in seen) {
             val b = p.boxes[i]
             box.set(b[0] * zoom - sx, b[1] * zoom - sy, (b[0] + b[2]) * zoom - sx, (b[1] + b[3]) * zoom - sy)
             c.drawRect(box, paper)
-            (full.get(i) ?: draft.get(i))?.let { c.drawBitmap(it, null, box, ink) }
+            val pic = full.get(i) ?: draft.get(i)
+            if (pic != null) { blank.remove(i); c.drawBitmap(pic, null, box, ink) } else {
+                // Folha ainda sem desenho: diz o que está acontecendo, para não parecer uma página em branco.
+                val now = android.os.SystemClock.uptimeMillis(); val since = blank.getOrPut(i) { now }
+                if (i in broken) c.drawText("Esta página não abriu", box.centerX(), box.centerY(), soft)
+                else if (now - since > 400) c.drawText("Carregando…", box.centerX(), box.centerY(), soft) else postInvalidateDelayed(420)
+            }
             for (s in sharp) if (s.page == i && s.zoom == zoom) {
                 box.set(s.area.left * zoom - sx, s.area.top * zoom - sy, s.area.right * zoom - sx, s.area.bottom * zoom - sy); c.drawBitmap(s.bmp, null, box, ink)
             }
@@ -278,12 +341,6 @@ class Leitor(private val a: Activity, private val file: File, private val start:
                 fold.shader = LinearGradient(edge, 0f, edge + s, 0f, 0x2E000000, 0, Shader.TileMode.CLAMP)
                 c.drawRect(minOf(edge, edge + s), b[1] * zoom - sy, maxOf(edge, edge + s), (b[1] + b[3]) * zoom - sy, fold)
             }
-        }
-        val idle = android.os.SystemClock.uptimeMillis() - handleSeen
-        if (p.boxes.size > 3 && maxY() > 0 && (dragging || idle < 1600)) {
-            val y = handleY(); val w = if (dragging) a.dp(8) else a.dp(5)
-            c.drawRoundRect(width - w - a.dp(3).toFloat(), y, width - a.dp(3).toFloat(), y + a.dp(56), w / 2f, w / 2f, handle)
-            if (!dragging) postInvalidateDelayed(1700 - idle)
         }
     }
     private fun handleY() = (height - a.dp(56)) * sy / maxOf(1f, maxY())
@@ -296,26 +353,37 @@ class Leitor(private val a: Activity, private val file: File, private val start:
         zoom = n; sx = cx * n - x; sy = cy * n - y; settle()
     }
     private val pinch = ScaleGestureDetector(a, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScaleBegin(d: ScaleGestureDetector): Boolean { pinching = true; return true }
+        override fun onScaleBegin(d: ScaleGestureDetector): Boolean { pinching = true; side = 0f; axis = 1; return true }
         override fun onScale(d: ScaleGestureDetector): Boolean { zoomTo(zoom * d.scaleFactor, d.focusX, d.focusY); return true }
         override fun onScaleEnd(d: ScaleGestureDetector) { pinching = false; pump() }
     }).apply { isQuickScaleEnabled = false }
     private val touch = GestureDetector(a, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean {
+            land(); axis = 0; flingX = 0f
             pages?.let { from = if (moving && booklet) aim else it.rowOf(current()) }
             scroller.forceFinished(true); moving = false; flung = false; downX = e.x; downY = e.y; return true
         }
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean { tapped(); return true }
         override fun onDoubleTap(e: MotionEvent): Boolean { zoomTo(if (zoom > 1.2f) 1f else 2.5f, e.x, e.y); return true }
-        override fun onScroll(d: MotionEvent?, e: MotionEvent, dx: Float, dy: Float): Boolean { if (!pinching) { wake(); sx += dx; sy += dy; settle() }; return true }
+        override fun onScroll(d: MotionEvent?, e: MotionEvent, dx: Float, dy: Float): Boolean {
+            if (pinching) return true
+            val p = pages ?: return true
+            if (zoom < 1.05f) {
+                // O primeiro movimento decide: para o lado vira a folha, para cima e para baixo rola.
+                if (axis == 0) { axis = if (kotlin.math.abs(e.x - downX) > kotlin.math.abs(e.y - downY) * 1.2f) 2 else 1; base = if (booklet) from else sheet(p) }
+                if (axis == 2) { side = e.x - downX; if (coming(p) == null) side *= .25f; invalidate(); pump(); return true }
+            }
+            wake(); sx += dx; sy += dy; settle(); return true
+        }
         override fun onFling(d: MotionEvent?, e: MotionEvent, vx: Float, vy: Float): Boolean {
             if (pinching) return true
-            if (zoom < 1.05f && booklet) { flung = true; turnTo(from + if ((if (kotlin.math.abs(vx) > kotlin.math.abs(vy)) vx else vy) < 0) 1 else -1); return true }
-            if (zoom < 1.05f && kotlin.math.abs(vx) > kotlin.math.abs(vy) * 1.5f) { turn(if (vx < 0) 1 else -1); return true }
+            if (axis == 2) { flingX = vx; return true }
+            if (zoom < 1.05f && booklet) { flung = true; turnTo(from + if (vy < 0) 1 else -1); return true }
             moving = true; scroller.fling(sx.toInt(), sy.toInt(), -vx.toInt(), -vy.toInt(), 0, maxX().toInt(), 0, maxY().toInt()); postInvalidateOnAnimation(); return true
         }
     })
     override fun computeScroll() {
+        if (slipping) { if (slip.computeScrollOffset()) { side = slip.currX.toFloat(); postInvalidateOnAnimation() } else land() }
         if (scroller.computeScrollOffset()) { wake(); sx = scroller.currX.toFloat(); sy = scroller.currY.toFloat(); settle(); postInvalidateOnAnimation() }
         else if (moving) { moving = false; pump() }
     }
@@ -328,10 +396,15 @@ class Leitor(private val a: Activity, private val file: File, private val start:
             wake(); sy = maxY() * ((e.y - a.dp(28)) / maxOf(1, height - a.dp(56))).coerceIn(0f, 1f); settle(); return true
         }
         pinch.onTouchEvent(e); touch.onTouchEvent(e)
+        if (axis == 2 && (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL)) {
+            axis = 0
+            // Vira se passou de um quinto da tela ou se foi um empurrão para o mesmo lado; senão, a folha volta.
+            val by = if (side < 0) 1 else -1; val push = flingX * side > 0; val against = flingX * side < 0
+            slide(if (e.actionMasked == MotionEvent.ACTION_UP && (push || (!against && kotlin.math.abs(side) > width / 5f))) by else 0); return true
+        }
         // Soltou devagar no meio do caminho: a folha mais perto se encaixa.
         if (e.actionMasked == MotionEvent.ACTION_UP && booklet && zoom < 1.05f && !flung && pages != null && kotlin.math.abs(e.x - downX) + kotlin.math.abs(e.y - downY) > a.dp(12)) {
-            val dx = e.x - downX
-            if (kotlin.math.abs(dx) > width / 7f && kotlin.math.abs(dx) > kotlin.math.abs(e.y - downY)) turnTo(from + if (dx < 0) 1 else -1) else turnTo(pages!!.rowOf(current()))
+            turnTo(pages!!.rowOf(current()))
         }
         return true
     }
@@ -346,13 +419,13 @@ class Leitor(private val a: Activity, private val file: File, private val start:
             KeyEvent.KEYCODE_DPAD_LEFT -> if (far) { sx -= width * .4f; settle() } else turn(-1)
             KeyEvent.KEYCODE_PAGE_DOWN -> turn(1)
             KeyEvent.KEYCODE_PAGE_UP -> turn(-1)
-            KeyEvent.KEYCODE_DPAD_DOWN -> if (booklet && !far) turn(1) else slide(height * .6f)
-            KeyEvent.KEYCODE_DPAD_UP -> if (sy <= 0) return false else if (booklet && !far) turn(-1) else slide(-height * .6f)
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (booklet && !far) turn(1) else roll(height * .6f)
+            KeyEvent.KEYCODE_DPAD_UP -> if (sy <= 0) return false else if (booklet && !far) turn(-1) else roll(-height * .6f)
             else -> return super.onKeyDown(code, e)
         }
         return true
     }
-    private fun slide(by: Float) {
+    private fun roll(by: Float) {
         val to = (sy + by).coerceIn(0f, maxY())
         scroller.forceFinished(true); moving = true; scroller.startScroll(sx.toInt(), sy.toInt(), 0, (to - sy).toInt(), 180); postInvalidateOnAnimation()
     }
