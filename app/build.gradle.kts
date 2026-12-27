@@ -41,5 +41,9 @@ android {
     packaging { resources.excludes += setOf("kotlin/**", "META-INF/**", "**.kotlin_builtins", "DebugProbesKt.bin") }
     dependenciesInfo { includeInApk = false; includeInBundle = false }
 }
-dependencies { testImplementation("junit:junit:4.13.2") }
+// Música e vídeo: abre AVI, MKV, FLV e outros que o player do Android recusa.
+dependencies { implementation("androidx.media3:media3-exoplayer:1.10.1"); implementation("androidx.annotation:annotation:1.9.1"); implementation("androidx.annotation:annotation-experimental:1.4.0") }
+// As telas são testadas num Android simulado, sem precisar de aparelho.
+android { testOptions { unitTests.isIncludeAndroidResources = true } }
+dependencies { testImplementation("junit:junit:4.13.2"); testImplementation("org.robolectric:robolectric:4.16") }
 dependencies { testImplementation(System.getenv("JSON_JAR")?.let { files(it) } ?: "org.json:json:20240303") }
