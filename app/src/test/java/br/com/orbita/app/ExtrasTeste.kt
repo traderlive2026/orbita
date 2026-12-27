@@ -64,4 +64,21 @@ class ExtrasTeste {
         org.junit.Assert.assertTrue(a.safe(l[2])); l[0].delete(); org.junit.Assert.assertFalse("era o último", a.safe(l[2])); org.junit.Assert.assertTrue(a.copies().isEmpty())
         r.deleteRecursively()
     }
+
+    @Test fun lixeiraTrintaDiasENadaSePerde() {
+        val r = java.nio.file.Files.createTempDirectory("lix").toFile(); val now = System.currentTimeMillis(); val day = 86_400_000L
+        fun make(n: String) = java.io.File(r, n).apply { writeText(n) }
+        val old = Lixeira.put(make("velho.txt"), r, now - 30 * day); val new = Lixeira.put(make("novo.txt"), r, now - 29 * day); val wrong = Lixeira.put(make("relogio.txt"), r, 5000L)
+        org.junit.Assert.assertEquals(1, Lixeira.daysLeft(new, now))
+        org.junit.Assert.assertEquals(1, Lixeira.purge(listOf(r), now)); org.junit.Assert.assertFalse(old.exists()); org.junit.Assert.assertTrue(new.exists()); org.junit.Assert.assertFalse(wrong.exists())
+        // Relógio errado: continua lá, contando de agora, e ainda sabe de onde veio.
+        val kept = Lixeira.items(listOf(r)).first { it.name == "relogio.txt" }; org.junit.Assert.assertEquals(30, Lixeira.daysLeft(kept, now)); org.junit.Assert.assertEquals(java.io.File(r, "relogio.txt").path, Lixeira.from(kept)!!.path)
+        // Já existe outro com o mesmo nome: os dois ficam.
+        make("novo.txt").writeText("outro"); val back = Lixeira.restore(new, java.io.File(r, "reserva"))
+        org.junit.Assert.assertEquals("novo (2).txt", back.name); org.junit.Assert.assertEquals("novo.txt", back.readText()); org.junit.Assert.assertEquals("outro", java.io.File(r, "novo.txt").readText())
+        // A pasta da lixeira não aparece nas listas, e só se apaga o que está nela.
+        org.junit.Assert.assertTrue(Core.entries(r)!!.none { it.name == Lixeira.NAME })
+        org.junit.Assert.assertTrue(runCatching { Lixeira.erase(java.io.File(r, "novo.txt")) }.isFailure); org.junit.Assert.assertTrue(java.io.File(r, "novo.txt").exists())
+        r.deleteRecursively()
+    }
 }

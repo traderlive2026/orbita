@@ -176,17 +176,61 @@ class TelasTeste {
         is android.widget.TextView -> listOf(v.text.toString()); is android.view.ViewGroup -> (0 until v.childCount).flatMap { texts(v.getChildAt(it)) }; else -> emptyList()
     }
 
-    @Test fun opcoesNaOrdemPedida() {
+    private fun words(v: android.view.View): List<String> = texts(v).filter { it.isNotEmpty() }
+
+    @Test fun segurarMarcaEAsAcoesTomamOLugarDosPontinhos() {
         val a = main().get(); val f = File(a.cacheDir, "carta.pdf").apply { writeText("x") }
-        call(a, "held", f)
-        val l = texts(ShadowDialog.getLatestDialog().window!!.decorView).filter { it.isNotEmpty() }
-        assertEquals("carta.pdf", l[0]); assertEquals(listOf("Compartilhar", "Apagar"), l.subList(2, 4)); assertTrue("Selecionar vários" in l)
-        assertTrue("segurar não deve marcar nada", field<Set<File>>(a, "selected").isEmpty())
-        // Com um já marcado, segurar outro junta os dois.
-        call(a, "toggle", f); call(a, "held", File(a.cacheDir, "outra.pdf"))
-        assertEquals(2, field<Set<File>>(a, "selected").size); assertEquals("2 itens", texts(ShadowDialog.getLatestDialog().window!!.decorView).first { it.isNotEmpty() })
-        assertEquals(android.view.View.VISIBLE, field<android.view.View>(a, "opts").visibility)
+        ShadowDialog.reset(); call(a, "held", f)
+        assertNull("segurar não abre mais o quadro", ShadowDialog.getLatestDialog())
+        assertEquals(1, field<Set<File>>(a, "selected").size)
+        call(a, "held", File(a.cacheDir, "outra.pdf")); assertEquals(2, field<Set<File>>(a, "selected").size)
+        val o = field<android.view.View>(a, "opts"); assertEquals(android.view.View.VISIBLE, o.visibility); assertEquals(listOf("Apagar", "Copiar", "Compartilhar"), words(o))
+        assertEquals("2 marcados", field<android.widget.TextView>(a, "title").text.toString())
+        field<android.view.View>(a, "dots").performClick()
+        val l = words(ShadowDialog.getLatestDialog().window!!.decorView)
+        assertEquals("2 itens", l[0]); assertEquals(listOf("Apagar", "Copiar", "Compartilhar", "Mover", "Selecionar tudo", "Desmarcar tudo"), l.subList(2, 8))
         assertEquals("a barra de baixo voltou", android.view.View.GONE, field<android.view.View>(a, "actions").visibility)
+        @Suppress("DEPRECATION") a.onBackPressed(); assertEquals(android.view.View.GONE, o.visibility)
+    }
+
+    private fun yes() = (ShadowDialog.getLatestDialog() as android.app.AlertDialog).getButton(-1).performClick()
+    private fun menuOf(a: MainActivity): android.view.Menu { field<android.view.View>(a, "dots").performClick(); return org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().menu }
+    private fun android.view.Menu.names() = (0 until size()).map { getItem(it).title.toString() }
+
+    @Test fun colarVemPrimeiroNosPontinhos() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        val r = Data.root().apply { mkdirs() }; val from = File(r, "De").apply { mkdirs() }; val to = File(r, "Para").apply { mkdirs() }; val f = File(from, "a.txt").apply { writeText("oi") }
+        val a = main().get(); a.folder(to); until("pasta") { a.screen.items != null }
+        assertFalse(menuOf(a).names().any { "Colar" in it })
+        call(a, "take", listOf(f), false)
+        val m = menuOf(a); assertEquals(listOf("Colar aqui (1 item)", "Colar em uma pasta nova", "Desistir de copiar"), m.names().take(3))
+        call(a, "paste", to); until("colar") { File(to, "a.txt").exists() && !field<Boolean>(a, "busy") }
+        assertTrue(f.exists()); assertFalse(menuOf(a).names().any { "Colar" in it })
+    }
+
+    @Test fun apagarVaiParaALixeiraVoltaEEsvazia() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        val r = Data.root().apply { mkdirs() }; val d = File(r, "Docs").apply { mkdirs() }
+        val x = File(d, "x.txt").apply { writeText("um") }; val sub = File(d, "Pasta").apply { mkdirs() }; File(sub, "dentro.txt").writeText("dois")
+        val a = main().get(); a.folder(d); until("pasta") { a.screen.items?.size == 2 }
+        call(a, "delete", listOf(x, sub)); assertTrue("apagou sem perguntar", x.exists()); yes()
+        until("apagar") { !x.exists() && !sub.exists() && !field<Boolean>(a, "busy") && a.screen.items?.isEmpty() == true }
+        call(a, "goTrash"); until("lixeira") { a.screen.items?.size == 2 }
+        assertEquals("Esvaziar lixeira", menuOf(a).names()[0]); assertEquals(30, Lixeira.daysLeft(a.screen.items!![0]))
+        call(a, "held", a.screen.items!![0]); assertEquals(listOf("Apagar", "Restaurar"), words(field(a, "opts"))); call(a, "toggle", a.screen.items!![0])
+        call(a, "untrash", a.screen.items!!.map { File(it.path) }); until("restaurar") { x.exists() && File(sub, "dentro.txt").exists() && !field<Boolean>(a, "busy") }
+        assertEquals("um", x.readText()); assertEquals(0, Lixeira.count(listOf(r)))
+        call(a, "delete", listOf(x)); yes(); until("apagar 2") { !x.exists() && !field<Boolean>(a, "busy") && a.screen.items?.size == 1 }
+        call(a, "emptyTrash"); until("pergunta") { (ShadowDialog.getLatestDialog() as? android.app.AlertDialog)?.let { "Esvaziar" in it.getButton(-1).text } == true }
+        assertEquals("esvaziou sem perguntar", 1, Lixeira.count(listOf(r))); yes()
+        until("esvaziar") { Lixeira.count(listOf(r)) == 0 && !field<Boolean>(a, "busy") }
+        assertEquals(listOf(".nomedia"), File(r, Lixeira.NAME).list()!!.toList()); assertTrue(File(sub, "dentro.txt").exists())
+    }
+
+    @Test fun apagarDoReservadoNaoPassaPelaLixeira() {
+        val a = main().get(); put(a, "unlocked", true); a.openSecret(); val f = File(a.vault.dir, "s.jpg").apply { writeText("a") }
+        call(a, "delete", listOf(f)); yes(); until("apagar") { !f.exists() && !field<Boolean>(a, "busy") }
+        assertEquals(0, Lixeira.count(listOf(Data.root())))
     }
 
     @Test fun segurarAbreESoltarAntesSoToca() {
@@ -217,7 +261,7 @@ class TelasTeste {
         File(dir, "a.pdf").writeText("a"); File(dir, "b.txt").writeText("b"); File(dir, ".segredo").writeText("c")
         val a = main().get(); a.folder(dir); until("lista") { a.screen.items?.size == 2 }
         val names = menuDe(a).let { m -> (0 until m.size()).map { m.getItem(it).title.toString() } }
-        assertEquals(listOf("Modo de exibir", "Ordenar por", "Mostrar arquivos ocultos", "Nova pasta", "Selecionar tudo", "Atualizar tela", "Limpar o celular", "Configurações"), names.filter { it != "Permitir acesso" })
+        assertEquals(listOf("Modo de exibir", "Ordenar por", "Mostrar arquivos ocultos", "Nova pasta", "Selecionar tudo", "Atualizar tela", "Limpar o celular", "Lixeira", "Configurações"), names.filter { it != "Permitir acesso" })
         assertEquals("sem escolha, PDF na pasta é estante", 3, field<Int>(a, "gridLook"))
         for ((i, t) in listOf("Lista" to 0, "Ícones" to 4, "Miniaturas" to 3)) {
             menuDe(a).item("Modo de exibir").subMenu!!.item(i).let { it.javaClass.getDeclaredMethod("invoke").apply { isAccessible = true }.invoke(it) }
