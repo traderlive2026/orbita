@@ -8,7 +8,7 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import java.io.File
 
-/** "Abrir com → Órbita": PDF, música ou vídeo que veio do WhatsApp, do e-mail ou de outro app. */
+/** "Abrir com → Órbita": documento, foto, música, vídeo ou compactado que veio do WhatsApp, do e-mail ou de outro app. */
 class Abrir : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -18,9 +18,9 @@ class Abrir : Activity() {
         val kind = (intent.type ?: contentResolver.getType(u)).orEmpty()
         var name = runCatching { contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: u.lastPathSegment?.substringAfterLast('/') ?: "arquivo"
         name = name.replace('/', '_')
-        val want = when { kind == "application/pdf" -> "pdf"; kind.startsWith("audio/") -> "mp3"; kind.startsWith("video/") -> "mp4"; else -> "" }
+        val want = when { kind == "application/pdf" -> "pdf"; kind.startsWith("audio/") -> "mp3"; kind.startsWith("video/") -> "mp4"; kind.startsWith("text/") -> android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(kind) ?: "txt"; else -> android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(kind).orEmpty() }
         // Alguns apps mandam o nome sem o final; o tipo diz o que é.
-        val fits = when (want) { "mp3" -> kindOf(name) == Kind.AUDIO; "mp4" -> kindOf(name) == Kind.VIDEO; "pdf" -> name.endsWith(".pdf", true); else -> true }
+        val fits = when (want) { "mp3" -> kindOf(name) == Kind.AUDIO; "mp4" -> kindOf(name) == Kind.VIDEO; "pdf" -> name.endsWith(".pdf", true); "" -> true; else -> Core.viewable(name) }
         if (!fits) name += ".$want"
         if (kindOf(name) == Kind.AUDIO || kindOf(name) == Kind.VIDEO) return view(Peca(name, u))
         Thread {

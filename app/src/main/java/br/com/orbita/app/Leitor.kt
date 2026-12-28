@@ -111,9 +111,7 @@ class Leitor(private val a: Activity, private val file: File, private val start:
     var tom = Tom.CLARO
         set(v) {
             field = v
-            fun k(s: Int) = (v.paper shr s and 255) to (v.ink shr s and 255)
-            ink.colorFilter = if (v == Tom.CLARO) null else ColorMatrixColorFilter(ColorMatrix(FloatArray(20).also { m ->
-                for ((i, s) in listOf(16, 8, 0).withIndex()) { val (p, t) = k(s); m[i * 6] = (p - t) / 255f; m[i * 5 + 4] = t.toFloat() }; m[18] = 1f }))
+            ink.colorFilter = v.filter()
             paper.color = v.paper; soft.color = v.ink and 0xFFFFFF or (0x90 shl 24); invalidate()
         }
 

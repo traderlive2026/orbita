@@ -780,23 +780,12 @@ class MainActivity : Activity() {
 
     private fun look(f: File) {
         if (f.isDirectory) return folder(File(f.path), f.name, screen.secret)
-        val k = kind(f)
-        if (Core.viewable(f.name)) { val same = files.filter { kind(it) == k && Core.viewable(it.name) }.ifEmpty { listOf(f) }
-            Viewer.show(this, same.map { Peca(it) }, same.indexOf(f), screen.secret, if (screen.secret) null else { p -> p.file?.let { external(it) } },
-                share = if (screen.secret) null else { p -> p.file?.let { send(listOf(it), true) } }); return }
-        if (screen.secret) return toast("Este tipo abre em outro app. Use \"Mostrar\" para tirar do cofre.")
-        if (f.extension.lowercase() == "zip") {
-            AlertDialog.Builder(this).setTitle(f.name).setItems(arrayOf("Extrair aqui", "Abrir com outro app")) { _, w -> if (w == 0) extract(f) else external(f) }.show()
-            return
-        }
+        val k = kind(f); val hide = screen.secret
+        if (Core.viewable(f.name) || Tipo.guess(f) != null) { val same = files.filter { kind(it) == k && Core.viewable(it.name) }.takeIf { f in it } ?: listOf(f)
+            Viewer.show(this, same.map { Peca(it) }, same.indexOf(f), hide, if (hide) null else { p -> p.file?.let { external(it) } },
+                share = if (hide) null else { p -> p.file?.let { send(listOf(it), true) } }, unpacked = if (hide) null else { d -> Data.changed(leaves(d)); forgetAll(); folder(d, d.name, false) }); return }
+        if (hide) return toast("Este tipo abre em outro app. Use \"Mostrar\" para tirar do cofre.")
         external(f)
-    }
-
-    private fun extract(f: File) {
-        var out: File? = null
-        work("Extraindo", "Extraído", { out?.let { folder(it, it.name, false) } }) { changed, moved ->
-            out = Zip.extract(f, f.parentFile!!, moved).also { changed += leaves(it) }
-        }
     }
 
     private fun external(f: File) {

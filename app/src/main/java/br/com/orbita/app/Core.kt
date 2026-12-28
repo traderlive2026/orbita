@@ -10,10 +10,10 @@ import javax.crypto.spec.PBEKeySpec
 enum class Kind { FOLDER, IMAGE, VIDEO, AUDIO, DOC, APK, OTHER }
 
 fun kindOf(name: String): Kind = when (name.substringAfterLast('.', "").lowercase()) {
-    "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp" -> Kind.IMAGE
+    in Imagem.NAMES -> Kind.IMAGE
     "mp4", "mkv", "webm", "3gp", "avi", "mov", "ts", "m4v", "mpg", "mpeg", "flv", "wmv", "m2ts", "mts", "vob", "3g2", "ogv" -> Kind.VIDEO
     "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac", "amr", "wma", "m4b", "aif", "aiff", "oga", "mka", "ac3" -> Kind.AUDIO
-    "pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "csv", "epub", "mobi", "azw3", "rtf", "odp", "md" -> Kind.DOC
+    "pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "csv", "epub", "mobi", "azw3", "rtf", "odp", "md", "docm", "dotx", "dot", "ott", "pptm", "ppsx", "pps", "potx", "xlsm", "xltx", "tsv", "html", "htm", "xhtml", "svg", "log" -> Kind.DOC
     "apk", "apks", "xapk" -> Kind.APK
     else -> Kind.OTHER
 }
@@ -143,12 +143,9 @@ object Core {
         } finally { writing.remove(t.name) }
     }
 
-    val TEXTS = listOf("txt", "md", "log", "srt")
-    /** O que o próprio Órbita consegue abrir dentro de um tipo (Word e planilhas abrem em outro app). */
-    fun viewable(name: String): Boolean = when (kindOf(name)) {
-        Kind.IMAGE, Kind.VIDEO, Kind.AUDIO -> true
-        else -> name.substringAfterLast('.', "").lowercase() in listOf("pdf") + TEXTS
-    }
+    val TEXTS = setOf("txt", "md", "log", "srt", "text", "json", "xml", "ini", "cfg", "conf", "js", "css", "py", "java", "kt", "kts", "c", "cpp", "h", "hpp", "cs", "go", "rs", "rb", "sh", "bat", "cmd", "ps1", "yaml", "yml", "toml", "properties", "sql", "lua", "php", "gradle", "tex", "ass", "ssa", "sub", "vtt", "nfo", "tsx", "jsx", "swift", "dart", "m3u", "m3u8", "pls", "cue", "url", "vcf", "ics", "eml", "reg", "env", "opf", "ncx", "plist", "gpx", "kml", "diff", "patch")
+    /** O que o próprio Órbita abre, pelo nome. */
+    fun viewable(name: String): Boolean = Tipo.of(name) != null
 
     /** Qual imagem de dentro de um EPUB é a capa: a que se chama assim; senão, a maior. */
     fun cover(l: List<Pair<String, Long>>): String? {

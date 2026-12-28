@@ -22,36 +22,42 @@ import android.widget.ScrollView
 
 /** Abre fotos, vídeos, músicas, PDF e texto sem sair do app, a partir de qualquer tela (o que está oculto nunca vai para outro app). */
 object Viewer {
-    private var open: Dialog? = null
+    // Um arquivo aberto de dentro de um ZIP fica por cima do ZIP: por isso uma pilha.
+    private val pile = ArrayList<Dialog>()
     var secret = false; private set
-    fun close() { open?.dismiss() }
+    fun close() { for (d in pile.toList().asReversed()) d.dismiss() }
 
     /** [outside]: como abrir em outro app; nulo quando não pode. [gone]: o que fazer ao fechar. */
-    fun show(a: Activity, same: List<Peca>, start: Int, hidden: Boolean, outside: ((Peca) -> Unit)? = null, gone: () -> Unit = {}, share: ((Peca) -> Unit)? = null) {
+    fun show(a: Activity, same: List<Peca>, start: Int, hidden: Boolean, outside: ((Peca) -> Unit)? = null, gone: () -> Unit = {}, share: ((Peca) -> Unit)? = null, over: Boolean = false, unpacked: ((java.io.File) -> Unit)? = null) {
         if (a.isFinishing || same.isEmpty()) return
-        close()
+        if (!over) close()
         val d = Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen); val w = d.window!!
         if (hidden) w.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (android.os.Build.VERSION.SDK_INT >= 28) w.attributes = w.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
         @Suppress("DEPRECATION")
         w.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        val at = start.coerceIn(same.indices); val f = same[at]; val ext = f.name.substringAfterLast('.', "").lowercase()
-        var video: TelaVideo? = null; var end: () -> Unit = {}; var step: ((Int) -> Unit)? = null
+        val at = start.coerceIn(same.indices); val f = same[at]
+        var video: TelaVideo? = null; var end: () -> Unit = {}; var step: ((Int) -> Unit)? = null; var up: () -> Boolean = { false }; var keys: (Int) -> Boolean = { false }
+        val what = Tipo.of(f.name) ?: f.file?.let { Tipo.guess(it) } ?: Leitor2.TEXTO
         val back = { d.dismiss() }
         val body: View = when {
-            kindOf(f.name) == Kind.VIDEO -> TelaVideo(a, same, at, hidden, back, share).also { video = it; end = { it.close() } }
-            kindOf(f.name) == Kind.AUDIO -> { if (hidden || Som.secret || f.file == null || Som.now?.file?.path != f.file.path || Som.error != null) Som.play(a, same, at, hidden) else if (Som.player?.isPlaying == false) Som.toggle(); if (hidden || f.file == null) end = { Som.stop() }; TelaMusica(a, back) }
-            ext == "pdf" -> pdf(a, f, hidden, back, outside, share) { end = it }
-            ext in Core.TEXTS -> text(a, f, back)
-            else -> photos(a, same, at, back) { step = it }
+            what == Leitor2.VIDEO -> TelaVideo(a, same, at, hidden, back, share).also { video = it; end = { it.close() } }
+            what == Leitor2.AUDIO -> { if (hidden || Som.secret || f.file == null || Som.now?.file?.path != f.file.path || Som.error != null) Som.play(a, same, at, hidden) else if (Som.player?.isPlaying == false) Som.toggle(); if (hidden || f.file == null) end = { Som.stop() }; TelaMusica(a, back) }
+            what == Leitor2.PDF -> pdf(a, f, hidden, back, outside, share) { end = it }
+            what == Leitor2.TEXTO -> TelaTexto(a, f, hidden) { k -> bar(a, f.name, back, *k.toTypedArray(), *sharing(a, f, share)) }.also { t -> end = { t.close() }; keys = { t.key(it) } }
+            what == Leitor2.DOCUMENTO -> TelaDocumento(a, f, hidden, outside?.let { { it(f) } }) { k -> bar(a, f.name, back, *k.toTypedArray(), *sharing(a, f, share)) }.also { t -> end = { t.close() }; keys = { t.key(it) } }
+            what == Leitor2.PACOTE -> { lateinit var t: TelaPacote; t = TelaPacote(a, f, hidden, back, unpacked) { k -> bar(a, f.name, { if (!t.up()) back() }, *k.toTypedArray(), *sharing(a, f, share)) }; end = { t.close() }; up = { t.up() }; t }
+            else -> photos(a, same.filter { Tipo.of(it.name) == Leitor2.FOTO || it === f }, f, back, share) { step = it }
         }
         // Na TV as beiradas podem ficar cortadas; no celular, foge do recorte da câmera.
-        if (video == null && ext != "pdf" && a.isTv()) a.margin(body)
+        if (video == null && what != Leitor2.PDF && a.isTv()) a.margin(body)
         val root = FrameLayout(a).apply { setBackgroundColor(-0x1000000); addView(body, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
         if (android.os.Build.VERSION.SDK_INT >= 28 && video == null) root.setOnApplyWindowInsetsListener { v, i -> i.displayCutout.let { c -> v.setPadding(c?.safeInsetLeft ?: 0, c?.safeInsetTop ?: 0, c?.safeInsetRight ?: 0, c?.safeInsetBottom ?: 0) }; i }
         d.setContentView(root)
         d.setOnKeyListener { _, code, e ->
-            if (e.action != KeyEvent.ACTION_DOWN || code == KeyEvent.KEYCODE_BACK) false
+            if (code == KeyEvent.KEYCODE_BACK) e.action == KeyEvent.ACTION_UP && !e.isCanceled && up()
+            else if (e.action != KeyEvent.ACTION_DOWN) false
+            else if (keys(code)) true
             else if (video != null) video!!.key(code)
             else if (step != null && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) { step!!(if (code == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1); true }
             else false
@@ -67,8 +73,8 @@ object Viewer {
             override fun onActivitySaveInstanceState(x: Activity, b: Bundle) {}
         }
         a.application.registerActivityLifecycleCallbacks(life)
-        d.setOnDismissListener { a.application.unregisterActivityLifecycleCallbacks(life); if (open === d) open = null; end(); gone() }
-        open = d; secret = hidden; d.show()
+        d.setOnDismissListener { a.application.unregisterActivityLifecycleCallbacks(life); pile.remove(d); end(); gone() }
+        pile += d; secret = hidden; d.show()
         if (android.os.Build.VERSION.SDK_INT >= 30) w.insetsController?.apply { systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE; hide(android.view.WindowInsets.Type.systemBars()) }
     }
 
@@ -78,10 +84,11 @@ object Viewer {
         close()
         val d = Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val v = TelaMusica(a) { d.dismiss() }; if (a.isTv()) a.margin(v)
-        d.setContentView(v); d.setOnDismissListener { if (open === d) open = null }
-        open = d; secret = false; d.show()
+        d.setContentView(v); d.setOnDismissListener { pile.remove(d) }
+        pile += d; secret = false; d.show()
     }
 
+    private fun sharing(a: Activity, f: Peca, share: ((Peca) -> Unit)?): Array<View> = if (share == null) emptyArray() else arrayOf(Botao(a, Botao.Forma.COMPARTILHAR, "Compartilhar") { share(f) })
     private fun bar(a: Activity, name: String, back: () -> Unit, vararg keys: View) = LinearLayout(a).apply {
         gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(0xE61E1E1E.toInt()); setPadding(a.dp(4), 0, a.dp(4), 0)
         fun put(v: View) = addView(v, LinearLayout.LayoutParams(a.dp(48), a.dp(48)))
@@ -127,70 +134,25 @@ object Viewer {
         return root
     }
 
-    private fun text(a: Activity, f: Peca, back: () -> Unit): View {
-        val t = runCatching { f.file!!.inputStream().use { i -> val b = ByteArray(200_000); var n = 0
-            while (n < b.size) { val r = i.read(b, n, b.size - n); if (r < 0) break; n += r }
-            Core.text(b, n) + if (i.read() >= 0) "\n\n… O texto continua. Aqui aparece só o começo." else "" } }.getOrDefault("Não deu para ler")
-        return LinearLayout(a).apply {
-            orientation = LinearLayout.VERTICAL; setBackgroundColor(BG); addView(bar(a, f.name, back))
-            val s = ScrollView(a).apply { addView(a.label(t, 16f).apply { setPadding(a.dp(20), a.dp(16), a.dp(20), a.dp(32)); setLineSpacing(0f, 1.25f) }) }
-            addView(s, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)); s.requestFocus()
-        }
-    }
-
-    private fun photos(a: Activity, same: List<Peca>, start: Int, back: () -> Unit, step: ((Int) -> Unit) -> Unit): View {
-        val root = FrameLayout(a).apply { keepScreenOn = true }; var at = start
-        val main = android.os.Handler(android.os.Looper.getMainLooper()); val m = a.resources.displayMetrics
+    private fun photos(a: Activity, same: List<Peca>, first: Peca, back: () -> Unit, share: ((Peca) -> Unit)?, step: ((Int) -> Unit) -> Unit): View {
+        val root = FrameLayout(a).apply { keepScreenOn = true }; var at = same.indexOf(first); var page = 0; var pages = 1
+        val main = android.os.Handler(android.os.Looper.getMainLooper()); val m = a.resources.displayMetrics; var turn = 0; var bars = true
         fun draw() {
-            val f = same[at]; val mine = at
+            val f = same[at]; val mine = ++turn; val p = page
             // Lê fora da tela; a foto anterior fica até a nova chegar.
             Thread {
-                val b = runCatching { Data.decode(f.file!!, maxOf(m.widthPixels, m.heightPixels)) }.getOrNull()
+                val r = runCatching { val file = f.file!!; pages = if (file.extension.lowercase() in setOf("tif", "tiff")) Imagem.pages(file) else 1; if (p > 0) Zoom.Foto(android.graphics.drawable.BitmapDrawable(a.resources, Data.drawn(file, 5000, p)!!)) else Zoom.load(a, file, maxOf(m.widthPixels, m.heightPixels)) }; val b = r.getOrNull()
                 main.post {
-                    if (mine != at) return@post
-                    root.removeAllViews()
-                    if (b == null) root.addView(a.label("Não deu para abrir", 15f, SOFT).apply { gravity = Gravity.CENTER; isFocusable = true; requestFocus() }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                    else root.addView(Zoom(a, b) { by -> if (at + by in same.indices) { at += by; draw() } }.apply { requestFocus() }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                    root.addView(bar(a, f.name, back).apply { setBackgroundColor(0x80000000.toInt()) }, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
+                    if (mine != turn) { b?.close(); return@post }
+                    for (i in 0 until root.childCount) (root.getChildAt(i) as? Zoom)?.close(); root.removeAllViews(); lateinit var top: View
+                    if (b == null) root.addView(a.label(r.exceptionOrNull()?.takeIf { it is java.io.IOException && it.message?.startsWith("Este tipo") == true }?.message ?: "Não deu para abrir esta imagem", 15f, SOFT).apply { gravity = Gravity.CENTER; isFocusable = true; requestFocus() }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                    else root.addView(Zoom(a, b, { bars = !bars; top.visibility = if (bars) View.VISIBLE else View.GONE }) { by -> if (page + by in 0 until pages) { page += by; draw() } else if (at + by in same.indices) { at += by; page = 0; draw() } }.apply { requestFocus() }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                    top = bar(a, f.name + if (pages > 1) "  (${p + 1} de $pages)" else "", back, *sharing(a, f, share)).apply { setBackgroundColor(0x80000000.toInt()); visibility = if (bars || b == null) View.VISIBLE else View.GONE }
+                    root.addView(top, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
                 }
             }.start()
         }
-        step { by -> if (at + by in same.indices) { at += by; draw() } }
+        step { by -> if (page + by in 0 until pages) { page += by; draw() } else if (at + by in same.indices) { at += by; page = 0; draw() } }
         draw(); return root
-    }
-
-    /** Foto com pinça para aproximar, arrastar para ver e deslizar para passar. */
-    private class Zoom(c: Activity, val bmp: android.graphics.Bitmap, val swipe: (Int) -> Unit) : ImageView(c) {
-        private var scale = 1f; private var dx = 0f; private var dy = 0f
-        private var x0 = 0f; private var y0 = 0f; private var lx = 0f; private var ly = 0f; private var many = false; private var tapAt = 0L
-        private val pinch = ScaleGestureDetector(c, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            override fun onScale(d: ScaleGestureDetector): Boolean { scale = (scale * d.scaleFactor).coerceIn(1f, 6f); place(); return true }
-        })
-        init { scaleType = ScaleType.MATRIX; setImageBitmap(bmp); isFocusable = true }
-        private fun place() {
-            if (width == 0) return
-            val fit = minOf(width.toFloat() / bmp.width, height.toFloat() / bmp.height) * scale
-            val w = bmp.width * fit; val h = bmp.height * fit
-            val mx = maxOf(0f, (w - width) / 2); val my = maxOf(0f, (h - height) / 2)
-            dx = dx.coerceIn(-mx, mx); dy = dy.coerceIn(-my, my)
-            imageMatrix = Matrix().apply { postScale(fit, fit); postTranslate((width - w) / 2 + dx, (height - h) / 2 + dy) }
-        }
-        override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) = place()
-        override fun onTouchEvent(e: MotionEvent): Boolean {
-            pinch.onTouchEvent(e)
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { x0 = e.x; y0 = e.y; lx = e.x; ly = e.y; many = false }
-                MotionEvent.ACTION_POINTER_DOWN -> many = true
-                MotionEvent.ACTION_MOVE -> if (!many && scale > 1f) { dx += e.x - lx; dy += e.y - ly; lx = e.x; ly = e.y; place() }
-                MotionEvent.ACTION_UP -> if (!many && e.eventTime - e.downTime < 220 && kotlin.math.abs(e.x - x0) + kotlin.math.abs(e.y - y0) < 30) {
-                    // Dois toques rápidos aproximam; mais dois voltam.
-                    if (e.eventTime - tapAt < 320) { scale = if (scale > 1f) 1f else 2.5f; place(); tapAt = 0 } else tapAt = e.eventTime
-                } else if (!many && scale == 1f) {
-                    val x = e.x - x0
-                    if (kotlin.math.abs(x) > width / 6 && kotlin.math.abs(x) > kotlin.math.abs(e.y - y0)) swipe(if (x < 0) 1 else -1)
-                }
-            }
-            return true
-        }
     }
 }

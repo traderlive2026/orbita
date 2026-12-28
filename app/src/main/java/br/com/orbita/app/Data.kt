@@ -125,15 +125,24 @@ object Data {
 
     fun decode(f: File, size: Int): Bitmap? {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        if (Imagem.own(f.name) && !f.name.endsWith(".dng", true)) return drawn(f, size)
         BitmapFactory.decodeFile(f.path, o)
-        if (o.outWidth <= 0) return null
+        if (o.outWidth <= 0) return drawn(f, size)
         val s = Core.sample(o.outWidth, o.outHeight, size)
         val b = BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = s }) ?: return null
-        val turn = runCatching {
-            when (android.media.ExifInterface(f.path).getAttributeInt("Orientation", 1)) { 3 -> 180f; 6 -> 90f; 8 -> 270f; else -> 0f }
-        }.getOrDefault(0f)
+        val turn = turn(f)
         return if (turn == 0f) b else Bitmap.createBitmap(b, 0, 0, b.width, b.height, android.graphics.Matrix().apply { postRotate(turn) }, true)
     }
+    fun turn(f: File): Float = runCatching {
+            when (android.media.ExifInterface(f.path).getAttributeInt("Orientation", 1)) { 3 -> 180f; 6 -> 90f; 8 -> 270f; else -> 0f }
+        }.getOrDefault(0f)
+
+    /** Formatos que o Android não abre sozinho: TIFF, Photoshop, RAW de câmera e outros. */
+    fun drawn(f: File, size: Int, page: Int = 0): Bitmap? { var direct: Bitmap? = null
+        val whole = f.extension.lowercase().let { it in Imagem.RAW || it == "icns" }
+        val q = Imagem.open(f, size, page) { j -> (if (whole) decode(j, size) else BitmapFactory.decodeByteArray(j, 0, j.size))?.let { b -> if (whole) direct = b; if (whole) Quadro(1, 1, IntArray(1)) else { val a = if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false); Quadro(a.width, a.height, IntArray(a.width * a.height).also { a.getPixels(it, 0, a.width, 0, 0, a.width, a.height) }) } } } ?: return null
+        val b = if (q.w == 1 && direct != null) direct!! else Bitmap.createBitmap(q.px, q.w, q.h, Bitmap.Config.ARGB_8888); val t = if (q.turn != 0) q.turn.toFloat() else if (direct != null) turn(f) else 0f
+        return if (t == 0f) b else Bitmap.createBitmap(b, 0, 0, b.width, b.height, android.graphics.Matrix().apply { postRotate(t) }, true) }
 
 }
 

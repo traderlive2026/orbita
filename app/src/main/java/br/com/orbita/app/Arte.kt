@@ -23,12 +23,12 @@ fun caraDe(name: String, folder: Boolean = false): Cara {
     return when (e) {
         "pdf" -> Cara(Forma.LIVRO, 0xFFB3322B.toInt(), marca = "PDF")
         "epub", "mobi", "azw3" -> Cara(Forma.LIVRO, 0xFF2F7D6B.toInt(), marca = m)
-        "doc", "docx", "odt", "rtf" -> Cara(Forma.FOLHA, 0xFF2F66B8.toInt(), "texto", m)
-        "xls", "xlsx", "ods", "csv" -> Cara(Forma.FOLHA, 0xFF2B8A4B.toInt(), "tabela", m)
-        "ppt", "pptx", "odp" -> Cara(Forma.FOLHA, 0xFFD0632B.toInt(), "slide", m)
-        "txt", "md", "log", "srt" -> Cara(Forma.FOLHA, 0xFF6E7682.toInt(), "texto", m)
-        "html", "htm", "xml", "json", "js", "css" -> Cara(Forma.FOLHA, 0xFF7A5BB5.toInt(), "codigo", m)
-        "zip", "rar", "7z", "tar", "gz", "iso" -> Cara(Forma.PACOTE, 0xFFC9973A.toInt(), marca = m)
+        "doc", "docx", "docm", "dot", "dotx", "odt", "ott", "rtf" -> Cara(Forma.FOLHA, 0xFF2F66B8.toInt(), "texto", m)
+        "xls", "xlsx", "xlsm", "xltx", "ods", "csv", "tsv" -> Cara(Forma.FOLHA, 0xFF2B8A4B.toInt(), "tabela", m)
+        "ppt", "pptx", "pptm", "pps", "ppsx", "potx", "odp" -> Cara(Forma.FOLHA, 0xFFD0632B.toInt(), "slide", m)
+        "txt", "text", "md", "log", "srt", "vtt", "nfo" -> Cara(Forma.FOLHA, 0xFF6E7682.toInt(), "texto", m)
+        "html", "htm", "xhtml", "svg", in Core.TEXTS -> Cara(Forma.FOLHA, 0xFF7A5BB5.toInt(), "codigo", m)
+        in Pacote.NAMES -> Cara(Forma.PACOTE, 0xFFC9973A.toInt(), marca = m)
         else -> when (kindOf(name)) {
             Kind.IMAGE -> Cara(Forma.FOTO, 0)
             Kind.VIDEO -> Cara(Forma.FILME, 0xFFA6444C.toInt(), marca = m)

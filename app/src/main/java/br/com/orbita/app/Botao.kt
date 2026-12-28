@@ -8,7 +8,7 @@ import android.view.View
 
 /** Os botões dos abridores, desenhados: nítidos em qualquer tela e iguais em todo aparelho. */
 class Botao(a: Activity, forma: Forma, dica: String, private val run: () -> Unit) : View(a) {
-    enum class Forma { VOLTAR, TOCAR, PAUSAR, PROXIMO, ANTERIOR, MAIS10, MENOS10, MISTURAR, REPETIR, REPETIR1, LIVRETO, PAGINA, NOITE, AJUSTAR, GIRAR, COMPARTILHAR, FECHAR }
+    enum class Forma { VOLTAR, TOCAR, PAUSAR, PROXIMO, ANTERIOR, MAIS10, MENOS10, MISTURAR, REPETIR, REPETIR1, LIVRETO, PAGINA, NOITE, AJUSTAR, GIRAR, COMPARTILHAR, FECHAR, BUSCAR, ACIMA, ABAIXO, EXTRAIR }
     var forma = forma
         set(v) { if (field != v) { field = v; invalidate() } }
     var ligado = false
@@ -28,6 +28,10 @@ class Botao(a: Activity, forma: Forma, dica: String, private val run: () -> Unit
         fun word(t: String, y: Float, size: Float) { p.style = Paint.Style.FILL; p.textSize = size; p.textAlign = Paint.Align.CENTER; p.isFakeBoldText = true; c.drawText(t, 0f, y, p) }
         when (forma) {
             Forma.VOLTAR -> line(3f, -8f, -5f, 0f, 3f, 8f)
+            Forma.BUSCAR -> { p.style = Paint.Style.STROKE; c.drawCircle(-2f, -2f, 6.5f, p); line(3f, 3f, 9f, 9f) }
+            Forma.ACIMA -> line(-7f, 4f, 0f, -4f, 7f, 4f)
+            Forma.ABAIXO -> line(-7f, -4f, 0f, 4f, 7f, -4f)
+            Forma.EXTRAIR -> { line(0f, -10f, 0f, 3f); line(-5f, -2f, 0f, 3f, 5f, -2f); line(-9f, 2f, -9f, 9f, 9f, 9f, 9f, 2f) }
             Forma.FECHAR -> { line(-6f, -6f, 6f, 6f); line(6f, -6f, -6f, 6f) }
             Forma.TOCAR -> shape(-5f, -9f, 9f, 0f, -5f, 9f)
             Forma.PAUSAR -> { shape(-7f, -8f, -4f, -8f, -4f, 8f, -7f, 8f); shape(4f, -8f, 7f, -8f, 7f, 8f, 4f, 8f) }
