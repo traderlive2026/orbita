@@ -109,8 +109,7 @@ class CorrecoesTeste {
         assertEquals(1, Core.sample(4080, 3060, 2400)); assertEquals(2, Core.sample(8160, 6120, 2400))
     }
 
-    @Test fun pdfNaoPassaParaWord() {
-        assertEquals(listOf("a.pdf", "c.TXT"), listOf("a.pdf", "b.docx", "c.TXT", "d.xlsx").filter { Core.viewable(it) })
-        assertTrue(Core.viewable("x.jpg")); assertFalse(Core.viewable("x.zip"))
+    @Test fun oQueAbreDentroDoApp() {
+        assertEquals(listOf("a.pdf", "b.docx", "c.TXT", "d.xlsx", "x.jpg", "x.zip"), listOf("a.pdf", "b.docx", "c.TXT", "d.xlsx", "x.jpg", "x.zip", "x.apk", "x.mobi").filter { Core.viewable(it) })
     }
 }
