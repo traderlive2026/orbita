@@ -65,7 +65,7 @@
             </intent-filter>
         </activity>
         <service android:name=".Musica" android:exported="false" android:foregroundServiceType="mediaPlayback" />
-        <!-- Aparece em "Abrir com" quando outro app manda um PDF, uma música ou um vídeo. -->
+        <!-- Aparece em "Abrir com" quando outro app manda um documento, uma foto, uma música, um vídeo ou um compactado. -->
         <activity android:name=".Abrir" android:exported="true" android:excludeFromRecents="true" android:taskAffinity="" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -73,6 +73,35 @@
                 <data android:scheme="content" android:mimeType="application/pdf" />
                 <data android:scheme="content" android:mimeType="audio/*" />
                 <data android:scheme="content" android:mimeType="video/*" />
+                <data android:scheme="content" android:mimeType="image/*" />
+                <data android:scheme="content" android:mimeType="text/*" />
+                <data android:scheme="content" android:mimeType="application/msword" />
+                <data android:scheme="content" android:mimeType="application/vnd.ms-word.document.macroEnabled.12" />
+                <data android:scheme="content" android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:scheme="content" android:mimeType="application/vnd.ms-excel" />
+                <data android:scheme="content" android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <data android:scheme="content" android:mimeType="application/vnd.ms-powerpoint" />
+                <data android:scheme="content" android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
+                <data android:scheme="content" android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.slideshow" />
+                <data android:scheme="content" android:mimeType="application/vnd.oasis.opendocument.text" />
+                <data android:scheme="content" android:mimeType="application/vnd.oasis.opendocument.spreadsheet" />
+                <data android:scheme="content" android:mimeType="application/vnd.oasis.opendocument.presentation" />
+                <data android:scheme="content" android:mimeType="application/rtf" />
+                <data android:scheme="content" android:mimeType="application/epub+zip" />
+                <data android:scheme="content" android:mimeType="application/json" />
+                <data android:scheme="content" android:mimeType="application/xml" />
+                <data android:scheme="content" android:mimeType="application/zip" />
+                <data android:scheme="content" android:mimeType="application/x-zip-compressed" />
+                <data android:scheme="content" android:mimeType="application/vnd.rar" />
+                <data android:scheme="content" android:mimeType="application/rar" />
+                <data android:scheme="content" android:mimeType="application/x-rar-compressed" />
+                <data android:scheme="content" android:mimeType="application/x-7z-compressed" />
+                <data android:scheme="content" android:mimeType="application/x-tar" />
+                <data android:scheme="content" android:mimeType="application/gzip" />
+                <data android:scheme="content" android:mimeType="application/x-gzip" />
+                <data android:scheme="content" android:mimeType="application/x-bzip2" />
+                <data android:scheme="content" android:mimeType="application/x-xz" />
+                <data android:scheme="content" android:mimeType="application/x-iso9660-image" />
             </intent-filter>
         </activity>
         <provider android:name=".Arquivos" android:authorities="br.com.orbita.app.arquivos" android:exported="false" android:grantUriPermissions="true" />
