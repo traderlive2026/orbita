@@ -173,12 +173,4 @@ object Arte {
         g.drawRoundRect(RectF(x - 6 * u, r.top + 44 * u, x + 6 * u, r.top + 60 * u), 3 * u, 3 * u, p); p.color = mix(k.cor, .5f); g.drawRoundRect(RectF(x - 2.5f * u, r.top + 51 * u, x + 2.5f * u, r.top + 57 * u), u, u, p)
         tag(g, k = Cara(k.forma, mix(k.cor, .5f), marca = k.marca), o = RectF(r.left, r.top, r.right - 5 * u, r.bottom - 5 * u), u = u)
     }
-
-    /** A capa grande da tela de música. */
-    fun album(c: Context, name: String, raw: Bitmap?, s: Int): Bitmap {
-        val k = caraDe(name).let { if (it.forma == Forma.DISCO) it else Cara(Forma.DISCO, 0xFF2D8C8A.toInt()) }
-        val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888); val g = Canvas(b); val o = RectF(0f, 0f, s.toFloat(), s.toFloat())
-        if (raw != null) { fill(g, raw, RectF(s * .04f, s * .04f, s * .96f, s * .96f), s * .04f); return b }
-        vinyl(g, s / 2f, s / 2f, s * .46f, k.cor, s / 100f, false); note(g, s / 2f, s / 2f, s / 330f); return b
-    }
 }

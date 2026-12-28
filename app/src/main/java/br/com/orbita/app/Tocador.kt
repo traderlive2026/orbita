@@ -24,7 +24,6 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -69,6 +68,24 @@ object Som {
     val now get() = player?.let { list.getOrNull(it.currentMediaItemIndex) }
     private val main = Handler(Looper.getMainLooper())
     private val reader = java.util.concurrent.Executors.newSingleThreadExecutor()
+    // A internet pode demorar: a capa é procurada à parte, sem atrasar o nome da próxima música.
+    private val covers = java.util.concurrent.Executors.newSingleThreadExecutor()
+    /** Volume do que está saindo agora, para a tela acompanhar. Lido do próprio som, sem microfone. */
+    @Volatile var level = 0f; private set
+    private class Medidor : androidx.media3.exoplayer.audio.TeeAudioProcessor.AudioBufferSink {
+        private var enc = 0
+        override fun flush(rate: Int, channels: Int, encoding: Int) { enc = encoding }
+        override fun handleBuffer(b: java.nio.ByteBuffer) {
+            if (enc != C.ENCODING_PCM_16BIT) return
+            val d = b.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN); var sum = 0.0; var n = 0; var i = d.position()
+            while (i + 1 < d.limit()) { val v = d.getShort(i) / 32768.0; sum += v * v; n++; i += 16 }
+            if (n > 0) level = minOf(1.0, Math.sqrt(sum / n) * 3.2).toFloat()
+        }
+    }
+    private fun factory(c: Context) = object : androidx.media3.exoplayer.DefaultRenderersFactory(c) {
+        override fun buildAudioSink(c: Context, float: Boolean, params: Boolean): androidx.media3.exoplayer.audio.AudioSink =
+            androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(c).setEnableFloatOutput(float).setEnableAudioTrackPlaybackParams(params).setAudioProcessors(arrayOf(androidx.media3.exoplayer.audio.TeeAudioProcessor(Medidor()))).build()
+    }
     // Pausada e esquecida: desliga sozinha, para nada ficar rodando à toa.
     private val idle = Runnable { stop() }
 
@@ -76,7 +93,7 @@ object Som {
         stop()
         val app = c.applicationContext
         list = l; secret = hidden; error = null
-        player = ExoPlayer.Builder(app).build().apply {
+        player = ExoPlayer.Builder(app, factory(app)).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             setHandleAudioBecomingNoisy(true); setWakeMode(C.WAKE_MODE_LOCAL)
             setMediaItems(l.map { MediaItem.fromUri(it.uri) }, at.coerceIn(l.indices), 0)
@@ -99,17 +116,21 @@ object Som {
 
     private fun about(c: Context) {
         val f = now ?: return
-        title = f.name.substringBeforeLast('.'); artist = ""; art = null
+        current = f; title = f.name.substringBeforeLast('.'); artist = ""; art = null; level = 0f
         reader.execute {
             val i = Data.about(c, f)
-            main.post { if (now === f) { i.title?.let { title = it }; artist = listOfNotNull(i.artist, i.album).joinToString(" · "); art = i.art; tell() } }
+            main.post { if (now === f) { i.title?.let { title = it }; artist = listOfNotNull(i.artist, i.album).joinToString(" · "); art = i.art; tell()
+                if (i.art == null) { val hidden = secret; covers.execute { if (now(f)) runCatching { Capas.find(c, f, i, hidden, 900) }.getOrNull()?.let { b -> main.post { if (now === f) { art = b; tell() } } } } } } }
         }
     }
 
+    @Volatile private var current: Peca? = null
+    /** Quem passou várias músicas depressa não espera a capa de cada uma. */
+    private fun now(f: Peca) = current === f
     fun toggle() { val p = player ?: return; if (p.playbackState == Player.STATE_IDLE) p.prepare(); if (p.playbackState == Player.STATE_ENDED) p.seekTo(0, 0); if (p.isPlaying) p.pause() else p.play() }
     fun next() { player?.let { if (it.hasNextMediaItem()) { it.seekToNextMediaItem(); it.prepare(); it.play() } } }
     fun previous() { player?.let { if (it.currentPosition > 4000 || !it.hasPreviousMediaItem()) it.seekTo(0) else it.seekToPreviousMediaItem(); it.prepare(); it.play() } }
-    fun stop() { main.removeCallbacks(idle); val p = player ?: return; player = null; p.release(); list = emptyList(); art = null; tell() }
+    fun stop() { main.removeCallbacks(idle); val p = player ?: return; player = null; p.release(); list = emptyList(); art = null; current = null; tell() }
     private fun tell() { watchers.toList().forEach { it() } }
 }
 
@@ -174,12 +195,12 @@ class Musica : Service() {
         .onFailure { android.util.Log.w("Orbita", "aviso da música", it) }
 }
 
-/** Barra de andamento dourada, igual na música e no vídeo. */
-private class Andamento(a: Activity, val seek: (Long) -> Unit) : LinearLayout(a) {
+/** Barra de andamento, igual na música e no vídeo. */
+private class Andamento(a: Activity, tint: Int = GOLD, val seek: (Long) -> Unit) : LinearLayout(a) {
     private val from = a.label("0:00", 12f, SOFT); private val to = a.label("0:00", 12f, SOFT)
     var held = false; private set
     val bar = SeekBar(a).apply {
-        val gold = android.content.res.ColorStateList.valueOf(GOLD); progressTintList = gold; thumbTintList = gold
+        val gold = android.content.res.ColorStateList.valueOf(tint); progressTintList = gold; thumbTintList = gold
         progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0xFF777777.toInt())
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar, v: Int, user: Boolean) { if (user) { from.text = clock(v.toLong()); if (!held) seek(v.toLong()) } }
@@ -196,13 +217,14 @@ private class Andamento(a: Activity, val seek: (Long) -> Unit) : LinearLayout(a)
     }
 }
 
-/** A tela da música: capa grande, nome, andamento e botões. */
+/** A tela da música: nome, capa (ou as fitas, sem capa), andamento e botões. */
 @OptIn(UnstableApi::class)
 class TelaMusica(private val a: Activity, private val back: () -> Unit) : FrameLayout(a) {
-    private val art = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-    private val name = a.label("", 20f).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setTypeface(typeface, android.graphics.Typeface.BOLD) }
-    private val who = a.label("", 14f, SOFT).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
-    private val time = Andamento(a) { Som.player?.seekTo(it) }
+    private val art = Palco(a).apply { level = { Som.level } }
+    private val mark = a.label("TOCANDO AGORA", 12f, ROSA).apply { letterSpacing = .12f }
+    private val name = a.label("", 28f).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setTypeface(typeface, android.graphics.Typeface.BOLD) }
+    private val who = a.label("", 16f, SOFT).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+    private val time = Andamento(a, ROSA) { Som.player?.seekTo(it) }
     private val play = Botao(a, Botao.Forma.PAUSAR, "Tocar ou pausar") { Som.toggle() }
     private val mix = Botao(a, Botao.Forma.MISTURAR, "Misturar") { Som.player?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }
     private val again = Botao(a, Botao.Forma.REPETIR, "Repetir") { Som.player?.let {
@@ -212,35 +234,42 @@ class TelaMusica(private val a: Activity, private val back: () -> Unit) : FrameL
     private val how = a.label("", 14f, SOFT).apply { gravity = Gravity.CENTER; setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(4)); setOnClickListener { again.performClick() } }
     private val watch = { show() }
     private val beat = object : Runnable { override fun run() { tick(); postDelayed(this, 500) } }
-    private var drawn: Any? = null; private var wide: Boolean? = null
+    private var wide: Boolean? = null
 
     init {
-        setBackgroundColor(BG)
-        play.background = a.focusable(0xFF2A2413.toInt(), 40)
+        setBackgroundColor(FUNDO); play.isFocusedByDefault = true; mix.acesa = ROSA; again.acesa = ROSA; play.tinta = FUNDO
+        fun box(line: Int) = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(ROSA); if (line != 0) setStroke(a.dp(3), line) }
+        play.background = android.graphics.drawable.StateListDrawable().apply { addState(intArrayOf(android.R.attr.state_focused), box(-1)); addState(intArrayOf(), box(0)) }
     }
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { super.onSizeChanged(w, h, ow, oh); post { build() } }
 
-    /** Em pé: capa em cima. Deitado ou na TV: capa de um lado, botões do outro. */
+    /** Em pé: nome, capa e botões. Deitado ou na TV: capa de um lado, o resto do outro. */
     private fun build() {
         val side = width > height
         if (wide == side) return
         wide = side
-        for (v in listOf(art, name, who, time, play, mix, again, how)) (v.parent as? android.view.ViewGroup)?.removeView(v)
+        for (v in listOf(art, mark, name, who, time, play, mix, again, how)) (v.parent as? android.view.ViewGroup)?.removeView(v)
         removeAllViews()
         val keys = LinearLayout(a).apply {
             gravity = Gravity.CENTER
             fun put(v: View, s: Int) = addView(v, LinearLayout.LayoutParams(a.dp(s), a.dp(s)).apply { marginStart = a.dp(2); marginEnd = a.dp(2) })
-            put(mix, 46); put(Botao(a, Botao.Forma.ANTERIOR, "Anterior") { Som.previous() }, 54); put(play, 68); put(Botao(a, Botao.Forma.PROXIMO, "Próxima") { Som.next() }, 54); put(again, 46)
+            put(mix, 46); put(Botao(a, Botao.Forma.ANTERIOR, "Anterior") { Som.previous() }, 54); put(play, 64); put(Botao(a, Botao.Forma.PROXIMO, "Próxima") { Som.next() }, 54); put(again, 46)
         }
-        val info = LinearLayout(a).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(a.dp(10), a.dp(8), a.dp(10), a.dp(20))
-            addView(name, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)); addView(who, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = a.dp(4) })
-            addView(time, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = a.dp(18); bottomMargin = a.dp(12) }); addView(keys); addView(how, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        }
-        addView(LinearLayout(a).apply {
-            orientation = if (side) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(a.dp(12), a.dp(56), a.dp(12), a.dp(12))
-            addView(art, if (side) LinearLayout.LayoutParams(0, MATCH_PARENT, 1f) else LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)); addView(info, if (side) LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.2f) else LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        fun col(v: LinearLayout.() -> Unit) = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; v() }
+        fun LinearLayout.line(v: View, up: Int = 0, down: Int = 0) = addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = a.dp(up); bottomMargin = a.dp(down) })
+        val names = col { line(mark); line(name, 6); line(who, 4) }
+        val controls = col { line(time, 8, 10); line(keys); line(how) }
+        // Celular deitado tem pouca altura: tudo um pouco mais junto.
+        val low = side && height < a.dp(420); name.textSize = if (low) 22f else 28f
+        val gap = a.dp(if (width > a.dp(500)) 40 else 22)
+        addView(if (side) LinearLayout(a).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(a.dp(46), a.dp(if (low) 6 else 20), a.dp(20), a.dp(if (low) 6 else 12)); addView(art, LinearLayout.LayoutParams(0, MATCH_PARENT, 1.1f))
+            addView(col { line(names); line(controls, if (low) 0 else 14) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = a.dp(16) })
+        } else col {
+            // As fitas vão de uma beirada à outra; o resto tem margem.
+            setPadding(0, a.dp(64), 0, a.dp(18)); names.setPadding(gap, 0, gap, 0); controls.setPadding(gap - a.dp(8), 0, gap - a.dp(8), 0)
+            line(names); addView(art, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = a.dp(12) }); line(controls)
         }, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         addView(Botao(a, Botao.Forma.VOLTAR, "Voltar", back), LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.START).apply { setMargins(a.dp(6), a.dp(6), 0, 0) })
         play.requestFocus(); show()
@@ -248,19 +277,19 @@ class TelaMusica(private val a: Activity, private val back: () -> Unit) : FrameL
 
     private fun show() {
         val p = Som.player ?: return back()
-        name.text = Som.title; who.text = Som.error ?: Som.artist; who.setTextColor(if (Som.error != null) 0xFFE57373.toInt() else SOFT)
+        name.text = Som.title; who.text = Som.error ?: Som.artist; who.visibility = if (who.text.isEmpty()) GONE else VISIBLE; who.setTextColor(if (Som.error != null) 0xFFE57373.toInt() else SOFT)
         play.forma = if (p.playWhenReady && p.playbackState != Player.STATE_ENDED && Som.error == null) Botao.Forma.PAUSAR else Botao.Forma.TOCAR
         mix.ligado = p.shuffleModeEnabled; again.ligado = p.repeatMode != Player.REPEAT_MODE_OFF; again.forma = if (p.repeatMode == Player.REPEAT_MODE_ONE) Botao.Forma.REPETIR1 else Botao.Forma.REPETIR
         val folder = Som.list.mapNotNull { it.file?.parent }.distinct().size == 1
         how.text = when (p.repeatMode) { Player.REPEAT_MODE_ONE -> "Repetindo só esta música"; Player.REPEAT_MODE_ALL -> "Repetindo a " + (if (folder) "pasta" else "lista") + " toda (${Som.list.size})"; else -> "Sem repetir" }
-        how.setTextColor(if (p.repeatMode == Player.REPEAT_MODE_OFF) SOFT else GOLD); again.contentDescription = "Repetir. Agora: ${how.text}"
-        val key: Any = Som.art ?: "disco:" + Som.now?.name
-        if (key != drawn) { drawn = key; art.setImageBitmap(Arte.album(a, Som.now?.name ?: "", Som.art, a.dp(320))) }
+        how.setTextColor(if (p.repeatMode == Player.REPEAT_MODE_OFF) SOFT else ROSA); again.contentDescription = "Repetir. Agora: ${how.text}"
+        art.art = Som.art; art.moving = p.isPlaying
         tick()
     }
     private fun tick() { Som.player?.let { time.set(it.currentPosition, it.duration) } }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); Som.watchers += watch; post(beat) }
     override fun onDetachedFromWindow() { super.onDetachedFromWindow(); Som.watchers -= watch; removeCallbacks(beat) }
+    private companion object { const val FUNDO = 0xFF141112.toInt() }
 }
 
 /** O player de vídeo: tela cheia, botões que somem sozinhos, toque duplo para avançar ou voltar 10 segundos. */

@@ -13,6 +13,10 @@ class Botao(a: Activity, forma: Forma, dica: String, private val run: () -> Unit
         set(v) { if (field != v) { field = v; invalidate() } }
     var ligado = false
         set(v) { field = v; invalidate() }
+    /** Cor do desenho, e a de quando está ligado. */
+    var tinta = TEXT
+        set(v) { field = v; invalidate() }
+    var acesa = GOLD
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     private val path = Path()
 
@@ -21,7 +25,7 @@ class Botao(a: Activity, forma: Forma, dica: String, private val run: () -> Unit
     override fun onDraw(c: Canvas) {
         val s = minOf(width, height) / 48f
         c.translate(width / 2f, height / 2f); c.scale(s, s)
-        p.color = if (ligado) GOLD else TEXT; p.strokeWidth = 2.4f; path.reset()
+        p.color = if (ligado) acesa else tinta; p.strokeWidth = 2.4f; path.reset()
         fun line(vararg v: Float) { p.style = Paint.Style.STROKE; path.moveTo(v[0], v[1]); for (i in 2 until v.size step 2) path.lineTo(v[i], v[i + 1]); c.drawPath(path, p); path.reset() }
         fun shape(vararg v: Float) { p.style = Paint.Style.FILL_AND_STROKE; path.moveTo(v[0], v[1]); for (i in 2 until v.size step 2) path.lineTo(v[i], v[i + 1]); path.close(); c.drawPath(path, p); path.reset() }
         fun box(l: Float, t: Float, r: Float, b: Float, k: Float = 1.5f) { p.style = Paint.Style.STROKE; c.drawRoundRect(l, t, r, b, k, k, p) }

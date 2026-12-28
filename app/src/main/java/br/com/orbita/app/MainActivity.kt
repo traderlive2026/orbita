@@ -1133,6 +1133,7 @@ class MainActivity : Activity() {
             val more = m.addSubMenu("Configurações")
             fun set(t: String, run: () -> Unit) = more.add(t).setOnMenuItemClickListener { run(); true }
             set("Abrir ao conectar pendrive") { toggleAutoOpen() }.apply { isCheckable = true; isChecked = autoOpen() }
+            set("Procurar capas na internet") { prefs.edit().putBoolean("capas", !Capas.allowed(this)).apply() }.apply { isCheckable = true; isChecked = Capas.allowed(this@MainActivity) }
             if (isTv()) set("Ajustar tela") { screenMargin() }
             set("Procurar atualização") { update() }
             set("Sobre") { alert("Órbita ${BuildConfig.VERSION_NAME}", "Gerenciador de arquivos. Nada roda quando o app está fechado.") }
