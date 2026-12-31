@@ -280,6 +280,14 @@ class TelasTeste {
             until(i) { field<Int>(a, "gridLook") == t && a.screen.items != null }
             assertTrue(menuDe(a).item("Modo de exibir").subMenu!!.item(i).isChecked)
         }
+        File(dir, "a.pdf").setLastModified(1_600_000_000_000); File(dir, "b.txt").setLastModified(1_700_000_000_000)
+        val sub = menuDe(a).item("Ordenar por").subMenu!!
+        assertEquals(listOf("Nome", "Tipo de arquivo", "Data: mais recentes", "Data: mais antigos", "Tamanho"), (0 until sub.size()).map { sub.getItem(it).title.toString() }); assertTrue(sub.getItem(0).isChecked)
+        for ((o, first) in listOf("Data: mais recentes" to "b.txt", "Data: mais antigos" to "a.pdf", "Tipo de arquivo" to "a.pdf")) {
+            menuDe(a).item("Ordenar por").subMenu!!.item(o).let { it.javaClass.getDeclaredMethod("invoke").apply { isAccessible = true }.invoke(it) }
+            until(o) { a.screen.items?.firstOrNull()?.name == first }
+            assertTrue(menuDe(a).item("Ordenar por").subMenu!!.item(o).isChecked)
+        }
         val m = menuDe(a).item("Mostrar arquivos ocultos"); assertFalse(m.isChecked)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         val click = m.javaClass.getDeclaredMethod("invoke").apply { isAccessible = true }; click.invoke(m)

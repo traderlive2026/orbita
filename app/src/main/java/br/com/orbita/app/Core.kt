@@ -66,10 +66,12 @@ object Core {
     /** Um arquivo comum dentro de uma pasta oculta também está oculto. */
     fun veiledPath(path: String) = path.split('/').any { it.isNotEmpty() && veiled(it) }
 
-    /** Pastas primeiro; depois por nome, data ou tamanho. Tudo na memória. */
+    /** Pastas primeiro; depois por nome, tipo, data ou tamanho. Tudo na memória. No tipo, o mais recente de cada um vem antes. */
     fun <T : File> order(l: List<T>, by: String?, hidden: Boolean): List<T> {
         val c: Comparator<File> = when (by) {
             "data" -> compareByDescending { it.lastModified() }
+            "antigos" -> compareBy { it.lastModified() }
+            "tipo" -> compareBy<File> { kind(it) }.thenBy { if (kind(it) == Kind.DOC || kind(it) == Kind.OTHER) it.name.substringAfterLast('.', "").lowercase() else "" }.thenByDescending { it.lastModified() }
             "tamanho" -> compareByDescending { it.length() }
             else -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
         }

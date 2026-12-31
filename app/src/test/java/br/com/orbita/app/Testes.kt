@@ -33,6 +33,15 @@ class Testes {
         val s = Core.salt(); assertEquals(Core.hash("1234", s), Core.hash("1234", s)); assertNotEquals(Core.hash("1234", s), Core.hash("1235", s))
     }
 
+    @Test fun ordemPorTipoEPorData() {
+        val d = tmp.newFolder("tipos"); File(d, "Pasta").mkdir()
+        listOf("velho.mp4", "carta.txt", "foto.jpg", "a.pdf", "novo.mkv", "som.mp3", "z.pdf", "outra.PNG").forEachIndexed { i, n -> file(d, n, "x"); File(d, n).setLastModified(1_600_000_000_000 + i * 1_000_000L) }
+        val raw = Core.entries(d)!!; fun by(o: String) = Core.order(raw, o, false).map { it.name }
+        assertEquals(listOf("Pasta", "outra.PNG", "foto.jpg", "novo.mkv", "velho.mp4", "som.mp3", "z.pdf", "a.pdf", "carta.txt"), by("tipo"))
+        assertEquals(listOf("Pasta", "outra.PNG", "z.pdf", "som.mp3", "novo.mkv", "a.pdf", "foto.jpg", "carta.txt", "velho.mp4"), by("data"))
+        assertEquals(listOf("Pasta") + by("data").drop(1).reversed(), by("antigos"))
+    }
+
     private fun oldList(d: File, by: String): List<File> {   // como era até a 0.9.1
         val l = d.listFiles()?.filter { !it.name.startsWith(".") } ?: emptyList()
         val c: Comparator<File> = when (by) { "data" -> compareByDescending { it.lastModified() }; "tamanho" -> compareByDescending { it.length() }

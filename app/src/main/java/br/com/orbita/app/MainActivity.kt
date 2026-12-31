@@ -1131,9 +1131,9 @@ class MainActivity : Activity() {
         if (files) choice("Modo de exibir", listOf("Lista", "Ícones", "Miniaturas"), if (mode() >= 0) mode() else if (grid == null) -1 else if (gridLook == 0) 0 else 2) { i ->
             prefs.edit().putInt("exibir", i).apply(); grid?.let { s.position = it.firstVisiblePosition }; render() }
         if (s.dir != null && s.kindOf == "files") {
-            val by = listOf("nome", "data", "tamanho")
-            choice("Ordenar por", listOf("Nome", "Data", "Tamanho"), by.indexOf(prefs.getString("ordem", "nome"))) { i ->
-                prefs.edit().putString("ordem", by[i]).apply(); stack.forEach { it.items = null }; render() }
+            val by = listOf("nome", "tipo", "data", "antigos", "tamanho")
+            choice("Ordenar por", listOf("Nome", "Tipo de arquivo", "Data: mais recentes", "Data: mais antigos", "Tamanho"), by.indexOf(prefs.getString("ordem", "nome"))) { i ->
+                prefs.edit().putString("ordem", by[i]).apply(); stack.forEach { it.items = null }; s.position = 0; render() }
         }
         if (!s.secret) m.add("Mostrar arquivos ocultos").apply {
             isCheckable = true; isChecked = dotted()
