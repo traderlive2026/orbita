@@ -109,8 +109,8 @@ class MainActivity : Activity() {
             override fun onScaleBegin(d: ScaleGestureDetector): Boolean { total = 1f; done = false; return true }
             override fun onScale(d: ScaleGestureDetector): Boolean {
                 total *= d.scaleFactor
-                // Juntar ou afastar os dois dedos: os dois jeitos pedem a senha da pasta oculta.
-                if (!done && (total < .72f || total > 1.4f)) { done = true; openSecret() }
+                // Afastar os dois dedos pede a senha da pasta oculta; juntar abre os apps duplicados.
+                if (!done && (total < .72f || total > 1.4f)) { done = true; if (total > 1f || BuildConfig.TV) openSecret() else openCopies() }
                 return true
             }
         })
@@ -285,6 +285,10 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // O Android pode ter fechado esta tela enquanto criava o espaço das cópias: volta para onde a pessoa estava.
+        if (prefs.getBoolean("criando", false)) { if (Copias.state(this) == Copias.Estado.PRONTO) openCopies()
+            // Ele costuma refazer a tela mais de uma vez: o lembrete só some quando tudo sossega.
+            main.postDelayed({ prefs.edit().remove("criando").apply() }, 8000) }
         if (stack.isNotEmpty()) render()
         // Abrir ao conectar já vem ligado; a permissão que falta é pedida uma única vez.
         if (!isTv() && access() && Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(this) && !prefs.getBoolean("pediu_abrir", false) &&
@@ -448,11 +452,13 @@ class MainActivity : Activity() {
         width = resources.configuration.screenWidthDp
         if (s.secret) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         headline(); bar(s)
-        if (s.kindOf in listOf("home", "vault", "apps", "analysis", "clean")) grid = null
+        if (s.kindOf in listOf("home", "vault", "apps", "copies", "copy", "analysis", "clean")) grid = null
         when (s.kindOf) {
             "home" -> home()
             "vault" -> vaultTiles(s, my)
             "apps" -> apps(my)
+            "copies" -> copies(my)
+            "copy" -> copyable(my)
             "analysis" -> analysis(my)
             "clean" -> clean()
             else -> {
@@ -1119,6 +1125,7 @@ class MainActivity : Activity() {
                 toast(if (on) "Mostrando os arquivos ocultos" else "Arquivos ocultos escondidos"); true
             }
         }
+        if (s.kindOf == "copies" && Copias.state(this) == Copias.Estado.PRONTO) add("Apagar todas as cópias") { Copias.order(this, "zerar", COPIES) }
         if (s.dir != null && s.kindOf == "files") add("Nova pasta") { ask("Nova pasta", "Nova pasta") { n -> if (!File(s.dir, n).mkdir()) toast("Não deu para criar"); forgetAll(); render() } }
         if (files && s.kindOf != "analysis") add("Selecionar tudo") { selected.addAll(this.files); render() }
         if (s.kindOf == "vault") add("Buscar no WhatsApp") { picker("Escolha no WhatsApp") { Data.whatsapp() } }
@@ -1182,6 +1189,76 @@ class MainActivity : Activity() {
                 body.removeAllViews(); body.addView(g); g.requestFocus()
             }
         }
+    }
+
+    // ---------- apps duplicados ----------
+    fun openCopies() {
+        if (isFinishing || screen.secret || busy || selected.isNotEmpty() || screen.kindOf in listOf("copies", "copy")) return
+        go(Screen("Apps duplicados", kindOf = "copies"))
+    }
+
+    private class Icone(val name: String, val icon: android.graphics.drawable.Drawable?, val hold: (() -> Unit)? = null, val open: () -> Unit)
+    private fun icons(l: List<Icone>, top: String) {
+        val g = GridView(this).apply { numColumns = columns(110); setPadding(dp(8), dp(8), dp(8), dp(8)); verticalSpacing = dp(10); selector = focusable() }
+        g.adapter = object : BaseAdapter() {
+            override fun getCount() = l.size
+            override fun getItem(i: Int) = l[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, old: View?, p: ViewGroup) = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(4), dp(8), dp(4), dp(8))
+                addView(if (l[i].icon != null) ImageView(this@MainActivity).apply { setImageDrawable(l[i].icon) } else label("+", 32f, GOLD).apply { gravity = Gravity.CENTER; background = focusable(0xFF1B1B1B.toInt(), 14) }, LinearLayout.LayoutParams(dp(54), dp(54)))
+                addView(label(l[i].name, 12f, if (l[i].icon == null) GOLD else TEXT).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(4), 0, 0) })
+            }
+        }
+        g.setOnItemClickListener { _, _, i, _ -> l[i].open() }
+        g.setOnItemLongClickListener { _, _, i, _ -> l[i].hold?.invoke(); l[i].hold != null }
+        body.removeAllViews(); body.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL
+            addView(label(top, 13f, SOFT).apply { setPadding(dp(18), dp(12), dp(18), dp(4)) }); addView(g, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)) }); g.requestFocus()
+    }
+
+    private fun copies(my: Int) {
+        body.removeAllViews()
+        fun page(t: String, button: String? = null, run: () -> Unit = {}) = body.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(8), 0, dp(8), dp(24)); addView(note(t))
+            if (button != null) addView(label(button, 15f, BG).apply { gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(GOLD, 24); setPadding(dp(28), 0, dp(28), 0); setOnFocusChangeListener { _, on -> setTextColor(if (on) GOLD else BG) }; setOnClickListener { run() } }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(50)))
+        })
+        when (Copias.state(this)) {
+            Copias.Estado.NAO_DA -> page("Este celular não deixa duplicar apps.\n\nIsso acontece quando já existe um perfil de trabalho (o da empresa, por exemplo) ou quando o fabricante desligou esse recurso.")
+            Copias.Estado.PAUSADO -> page("As cópias estão pausadas.\n\nNa lista de apps do celular, abra a aba \"Trabalho\" e ligue os apps de trabalho.", "Já liguei") { render() }
+            Copias.Estado.CRIAR -> page("Use o mesmo app com duas contas.\n\nO Android vai criar um espaço separado para as cópias e chamar de \"perfil de trabalho\". É só confirmar nas telas dele. Nada do que você já tem muda.\n\nSe ele falar em \"administrador\", é o próprio Órbita: ninguém de fora vê nada.", "Criar o espaço") {
+                prefs.edit().putBoolean("criando", true).apply(); if (!Copias.create(this, CREATE)) toast("Este celular não deixou criar o espaço") }
+            Copias.Estado.PRONTO -> {
+                if (Copias.profile(this) == null) { if (!askedWho) { askedWho = true; Copias.order(this, "quem", COPIES) }; return page("Procurando as cópias…", "Tentar de novo") { askedWho = false; render() } }
+                small.execute {
+                    val l = Copias.list(this).map { a -> Icone(a.label.toString(), a.getBadgedIcon(0), { AlertDialog.Builder(this).setTitle(a.label).setItems(arrayOf("Abrir", "Apagar a cópia")) { _, w -> if (w == 0) openCopy(a) else eraseCopy(a) }.show().mine() }) { openCopy(a) } }
+                    main.post { if (my == seq) icons(listOf(Icone("Duplicar", null) { go(Screen("Escolha o app", kindOf = "copy")) }) + l, if (l.isEmpty()) "Toque em Duplicar e escolha um app." else "Toque para abrir. Segure para apagar a cópia.") }
+                }
+            }
+        }
+    }
+    private fun openCopy(a: android.content.pm.LauncherActivityInfo) { if (!Copias.open(this, a)) toast("Não deu para abrir a cópia") }
+    private fun eraseCopy(a: android.content.pm.LauncherActivityInfo) = confirm("Apagar a cópia de ${a.label}?", "A conta e tudo o que está dentro da cópia serão apagados e não voltam. O app original continua como está.", "Apagar") { Copias.order(this, "apagar", COPIES, pkg = a.applicationInfo.packageName) }
+
+    private fun copyable(my: Int) {
+        body.removeAllViews(); body.addView(note("Carregando…"))
+        small.execute {
+            val have = Copias.list(this).map { it.applicationInfo.packageName }.toSet() + packageName
+            val l = launchable().filter { it.activityInfo.packageName !in have }.map { r -> Icone(r.loadLabel(packageManager).toString(), r.loadIcon(packageManager)) { if (!Copias.order(this, "instalar", COPY, r.activityInfo.applicationInfo)) toast("O espaço das cópias não respondeu") } }.sortedBy { it.name.lowercase() }
+            main.post { if (my == seq) icons(l, "Toque no app que você quer ter em dobro.") }
+        }
+    }
+    private var askedWho = false
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(r: Int, code: Int, i: Intent?) {
+        super.onActivityResult(r, code, i)
+        if (r != CREATE && r != COPIES && r != COPY) return
+        runCatching { i?.setExtrasClassLoader(classLoader); i?.getParcelableExtra<android.os.UserHandle>("quem")?.let { Copias.remember(this, it) }
+            if (code == RESULT_OK) i?.getStringExtra("pacote")?.takeIf { it.isNotEmpty() }?.let { p -> when (i.getStringExtra("o que")) { "instalar" -> Copias.ask(this, p, true); "apagar" -> Copias.ask(this, p, false) } } }
+        if (r == COPY && code == RESULT_OK && screen.kindOf == "copy") { stack.removeAt(stack.size - 1); toast("Cópia pronta") }
+        if (r == CREATE && code != RESULT_OK && Copias.state(this) != Copias.Estado.PRONTO) toast("O espaço não foi criado")
+        render()
     }
 
     // ---------- análise ----------
@@ -1320,6 +1397,7 @@ class MainActivity : Activity() {
     fun toast(m: String) { Toast.makeText(this, m, Toast.LENGTH_LONG).show() }
 
     companion object {
+        private const val CREATE = 31; private const val COPIES = 32; private const val COPY = 33
         const val COMETA = "br.com.cometa.app"
         const val USB_ATTACHED = "android.hardware.usb.action.USB_DEVICE_ATTACHED"
     }

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Apps duplicados: só no celular. A cópia vive no perfil de trabalho do Android, criado e apagado pela própria pessoa. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission android:name="br.com.orbita.app.COPIAR" android:protectionLevel="signature" />
+    <uses-permission android:name="br.com.orbita.app.COPIAR" />
+    <application>
+        <receiver android:name=".Dono" android:exported="true" android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data android:name="android.app.device_admin" android:resource="@xml/dono" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+                <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
+            </intent-filter>
+        </receiver>
+        <!-- O Android chama estas duas enquanto cria o perfil. -->
+        <activity android:name=".Perfil" android:exported="true" android:permission="android.permission.BIND_DEVICE_ADMIN" android:theme="@android:style/Theme.Material.Dialog.NoActionBar">
+            <intent-filter>
+                <action android:name="android.app.action.GET_PROVISIONING_MODE" />
+                <action android:name="android.app.action.ADMIN_POLICY_COMPLIANCE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <!-- Desligada aqui e ligada só dentro do perfil: é lá que ela instala e apaga as cópias. Só o próprio Órbita consegue chamar. -->
+        <activity android:name=".Copia" android:enabled="false" android:exported="true" android:permission="br.com.orbita.app.COPIAR" android:excludeFromRecents="true" android:taskAffinity=""
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode" android:theme="@android:style/Theme.Material.Dialog.NoActionBar">
+            <intent-filter>
+                <action android:name="br.com.orbita.app.COPIAR" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

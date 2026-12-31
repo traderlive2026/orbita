@@ -339,7 +339,7 @@ class TelasTeste {
         assertTrue(Core.veiledPath("/storage/emulated/0/.x/foto.jpg")); assertFalse(Core.veiledPath("/storage/emulated/0/Download/apex.pdf"))
     }
 
-    @Test fun afastarOuJuntarOsDedosPedeASenha() {
+    @Test fun afastarPedeASenhaEJuntarAbreAsCopias() {
         for (out in listOf(true, false)) {
             ShadowDialog.reset(); val a = main().get(); shadowOf(Looper.getMainLooper()).idle()
             val t = android.os.SystemClock.uptimeMillis()
@@ -350,9 +350,17 @@ class TelasTeste {
             }
             val from = if (out) 120f else 350f; val step = if (out) 12f else -12f
             send(0, 1, from, 0); send(5 or (1 shl 8), 2, from, 1); for (k in 1..18) send(2, 2, from + step * k, k + 1)
+            // Na TV não há cópias: os dois jeitos continuam na senha.
+            if (!out && !BuildConfig.TV) { assertEquals("copies", a.screen.kindOf); assertNull(ShadowDialog.getLatestDialog()); a.onBackPressed(); assertEquals("home", a.screen.kindOf); continue }
             val d = ShadowDialog.getLatestDialog(); assertNotNull("afastar=$out", d)
             assertTrue(texts(d.window!!.decorView).any { "senha" in it.lowercase() })
         }
+    }
+
+    @Test fun semSuporteAsCopiasExplicam() {
+        val a = main().get(); a.openCopies(); shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(texts(a.window.decorView).any { "não deixa duplicar" in it }); assertEquals(Copias.Estado.NAO_DA, Copias.state(a))
+        a.openCopies(); a.onBackPressed(); assertEquals("home", a.screen.kindOf)   // o gesto repetido não empilha telas
     }
 
     @Test fun oQueEhOcultadoSomeDeTudo() {
