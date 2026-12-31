@@ -11,8 +11,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
-import android.content.pm.LauncherActivityInfo
-import android.content.pm.LauncherApps
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -33,7 +31,6 @@ object Copias {
 
     private fun dpm(c: Context) = c.getSystemService(DevicePolicyManager::class.java)
     private fun users(c: Context) = c.getSystemService(UserManager::class.java)
-    private fun apps(c: Context) = c.getSystemService(LauncherApps::class.java)
     fun dono(c: Context) = ComponentName(c, "br.com.orbita.app.Dono")
 
     /** O caminho até o outro lado só existe se o perfil foi criado pelo Órbita. */
@@ -56,14 +53,21 @@ object Copias {
         else -> Estado.NAO_DA
     }
 
-    fun list(c: Context): List<LauncherActivityInfo> = profile(c)?.let { u -> runCatching { apps(c).getActivityList(null, u) }.getOrDefault(emptyList()) }.orEmpty()
-        // O Android põe ali alguns apps dele (Contatos, Arquivos): só aparecem se a pessoa pediu.
-        .filter { val p = it.applicationInfo; p.packageName != c.packageName && (p.flags and ApplicationInfo.FLAG_SYSTEM == 0 || p.packageName in asked(c)) }.distinctBy { it.applicationInfo.packageName }.sortedBy { it.label.toString().lowercase() }
-
-    private fun asked(c: Context): Set<String> = c.getSharedPreferences("orbita", 0).getStringSet("copiados", null).orEmpty()
-    fun ask(c: Context, p: String, on: Boolean) = c.getSharedPreferences("orbita", 0).edit().putStringSet("copiados", if (on) asked(c) + p else asked(c) - p).apply()
-
-    fun open(c: Context, a: LauncherActivityInfo) = runCatching { apps(c).startMainActivity(a.componentName, a.user, null, null) }.isSuccess
+    // ---- deste lado: o que o outro lado contou por último ----
+    class Uma(val pkg: String, val name: String, val notify: Boolean)
+    private fun kept(c: Context) = c.getSharedPreferences("copias", 0)
+    fun known(c: Context) = kept(c).getInt("versao", 0) == BuildConfig.VERSION_CODE
+    fun forget(c: Context) = kept(c).edit().clear().commit()
+    /** Cada resposta do outro lado traz a lista inteira. */
+    fun learn(c: Context, i: Intent) { val l = i.getStringArrayExtra("copias") ?: return; val e = kept(c).edit().clear().putInt("versao", BuildConfig.VERSION_CODE).putStringSet("copias", l.toSet()).putStringSet("avisam", i.getStringArrayExtra("avisam").orEmpty().toSet())
+        for (p in l) (label(c, p) ?: kept(c).getString("nome $p", null))?.let { e.putString("nome $p", it) }; e.commit() }
+    @Suppress("DEPRECATION")
+    private fun info(c: Context, p: String) = runCatching { c.packageManager.getApplicationInfo(p, PackageManager.MATCH_UNINSTALLED_PACKAGES) }.getOrNull()
+    private fun label(c: Context, p: String) = info(c, p)?.loadLabel(c.packageManager)?.toString()
+    fun list(c: Context): List<Uma> { val k = kept(c); val on = k.getStringSet("avisam", null).orEmpty()
+        val who = profile(c); val apps = c.getSystemService(android.content.pm.LauncherApps::class.java)
+        return k.getStringSet("copias", null).orEmpty().filter { p -> who == null || runCatching { apps.isPackageEnabled(p, who) }.getOrDefault(true) }.map { Uma(it, k.getString("nome $it", null) ?: label(c, it) ?: it, it in on) }.sortedBy { plain(it.name) } }
+    fun icon(c: Context, p: String): android.graphics.drawable.Drawable? { val d = info(c, p)?.loadIcon(c.packageManager) ?: c.packageManager.defaultActivityIcon; return profile(c)?.let { c.packageManager.getUserBadgedIcon(d, it) } ?: d }
 
     @Suppress("DEPRECATION")
     fun create(a: Activity, code: Int) = runCatching {
@@ -72,10 +76,10 @@ object Copias {
     }.isSuccess
 
     /** Manda o pedido para o Órbita do outro lado. */
-    fun order(a: Activity, what: String, code: Int, app: ApplicationInfo? = null, pkg: String? = app?.packageName): Boolean {
+    fun order(a: Activity, what: String, code: Int, app: ApplicationInfo? = null, pkg: String? = app?.packageName, notify: Boolean = false): Boolean {
         val to = door(a) ?: return false
         return runCatching { a.startActivityForResult(Intent(ACTION).setComponent(ComponentName(to.packageName, to.name)).putExtra("o que", what).putExtra("pacote", pkg)
-            .putExtra("sistema", app != null && app.flags and ApplicationInfo.FLAG_SYSTEM != 0)
+            .putExtra("avisar", notify).putExtra("sistema", app != null && app.flags and ApplicationInfo.FLAG_SYSTEM != 0)
             .putExtra("partes", app?.let { arrayOf(it.sourceDir) + it.splitSourceDirs.orEmpty() }), code) }.isSuccess
     }
 
@@ -89,9 +93,28 @@ object Copias {
         for (r in listOf(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES, UserManager.DISALLOW_INSTALL_APPS, UserManager.DISALLOW_UNINSTALL_APPS)) runCatching { d.clearUserRestriction(me, r) }
         fun set(n: String, on: Boolean) = runCatching { c.packageManager.setComponentEnabledSetting(ComponentName(c, "br.com.orbita.app.$n"),
             if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP) }
+        // Nada de lá aparece do lado de cá: nem no compartilhar, nem no copiar e colar, nem nos contatos, nem em miniaturas.
+        for (r in listOf(UserManager.DISALLOW_CROSS_PROFILE_COPY_PASTE, "no_sharing_into_profile")) runCatching { d.addUserRestriction(me, r) }
+        @Suppress("DEPRECATION") runCatching { d.setCrossProfileContactsSearchDisabled(me, true); d.setCrossProfileCallerIdDisabled(me, true); d.setBluetoothContactSharingDisabled(me, true) }
+        runCatching { d.setScreenCaptureDisabled(me, true) }
         set("Copia", true); for (n in listOf("MainActivity", "Pendrive", "Receber", "Abrir", "Nuvem", "DriveActivity", "Conectado")) set(n, false)
+        val p = inside(c); val mine = p.getStringSet("copias", null).orEmpty().toMutableSet()
+        for (a in c.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0).map { it.activityInfo.applicationInfo }.distinctBy { it.packageName })
+            if (a.packageName == c.packageName || a.packageName == "com.android.settings" || a.packageName in mine) continue
+            else if (a.flags and ApplicationInfo.FLAG_SYSTEM == 0) mine += a.packageName   // cópias feitas na versão anterior
+        p.edit().putStringSet("copias", mine).commit()
+        for (a in mine) quiet(c, a, a in p.getStringSet("avisam", null).orEmpty())
         d.setProfileEnabled(me)
+        p.edit().putInt("versao", BuildConfig.VERSION_CODE).commit()   // por último: se a energia acabar no meio, arruma de novo
     }
+
+    // ---- do outro lado: guardar e mostrar ----
+    fun inside(c: Context) = c.getSharedPreferences("dentro", 0)
+    fun set(c: Context, k: String) = inside(c).getStringSet(k, null).orEmpty()
+    // NUNCA usar setApplicationHidden nem setPackagesSuspended: o Android 16 reaplica isso ao ligar e, se faltou energia logo depois
+    // da mudança, o sistema cai em "Cannot broadcast before boot completed" e o celular não liga mais. Visto no emulador em 31/12/2026.
+    /** Avisos: proibidos enquanto a pessoa não ligar. Falso quando o Android não deixa o Órbita mandar nisso. */
+    fun quiet(c: Context, p: String, notify: Boolean) = Build.VERSION.SDK_INT >= 33 && runCatching { dpm(c).setPermissionGrantState(dono(c), p, android.Manifest.permission.POST_NOTIFICATIONS, if (notify) DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED else DevicePolicyManager.PERMISSION_GRANT_STATE_DENIED) }.getOrDefault(false)
 }
 
 class Dono : DeviceAdminReceiver() {
@@ -119,7 +142,10 @@ class Copia : Activity() {
         super.onCreate(b)
         if (!dpm.isProfileOwnerApp(packageName)) return finish()
         if (b != null) return   // girou a tela no meio: o pedido já está andando
+        if (Copias.inside(this).getInt("versao", 0) != BuildConfig.VERSION_CODE) Copias.prepare(this)
         when (intent.getStringExtra("o que")) {
+            "abrir" -> launch()
+            "avisar" -> { val on = intent.getBooleanExtra("avisar", false); keep("avisam", on); if (!Copias.quiet(this, pkg, on)) settings(); end(true) }
             "quem" -> end(true)
             "instalar" -> install()
             "apagar" -> remove()
@@ -130,15 +156,25 @@ class Copia : Activity() {
     }
     override fun onDestroy() { super.onDestroy(); ear?.let { runCatching { unregisterReceiver(it) } } }
 
-    private fun end(ok: Boolean) { if (isFinishing) return; setResult(if (ok) RESULT_OK else RESULT_CANCELED, Intent().putExtra("quem", Process.myUserHandle()).putExtra("pacote", pkg).putExtra("o que", intent.getStringExtra("o que"))); finish() }
+    private fun end(ok: Boolean) { if (isFinishing) return; setResult(if (ok) RESULT_OK else RESULT_CANCELED, Intent().putExtra("quem", Process.myUserHandle()).putExtra("copias", Copias.set(this, "copias").toTypedArray()).putExtra("avisam", Copias.set(this, "avisam").toTypedArray()).putExtra("pacote", pkg).putExtra("o que", intent.getStringExtra("o que"))); finish() }
+    private fun keep(k: String, on: Boolean) { val s = Copias.set(this, k); Copias.inside(this).edit().putStringSet(k, if (on) s + pkg else s - pkg).commit() }
+    private fun launch() {
+        val i = packageManager.getLaunchIntentForPackage(pkg) ?: return end(false)
+        end(runCatching { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)) }.isSuccess)   // não fica na lista de recentes
+    }
+    /** Onde o Órbita não manda nos avisos (antes do Android 13, por exemplo), abre a chave do próprio Android. */
+    private fun settings() { runCatching { startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+    /** A cópia nasce calada. */
+    private fun made() { keep("copias", true); Copias.quiet(this, pkg, false); end(true) }
+    private fun gone() { keep("copias", false); keep("avisam", false); end(true) }
     private fun here() = packageManager.getLaunchIntentForPackage(pkg) != null
     private fun ask(t: String, m: String, yes: String, no: () -> Unit, run: () -> Unit) { if (!isFinishing) AlertDialog.Builder(this).setTitle(t).setMessage(m).setPositiveButton(yes) { _, _ -> run() }.setNegativeButton("Cancelar") { _, _ -> no() }.setOnCancelListener { no() }.show() }
 
     @Suppress("DEPRECATION")
     private fun install() {
-        if (here()) return end(true)
+        if (here()) return made()
         // App que veio com o celular já está no sistema: basta ligar.
-        if (intent.getBooleanExtra("sistema", false)) { runCatching { dpm.enableSystemApp(me, pkg) }; runCatching { dpm.setApplicationHidden(me, pkg, false) }; if (here()) return end(true) }
+        if (intent.getBooleanExtra("sistema", false)) { runCatching { dpm.enableSystemApp(me, pkg) }; return if (here()) made() else refused() }
         // Só na primeira vez. Pedida antes, porque no meio da instalação o Android perde o pedido na volta.
         if (!packageManager.canRequestPackageInstalls()) return ask("Só na primeira vez", "O Android precisa da sua autorização para o Órbita criar as cópias. Na próxima tela, ligue a chave e volte.", "Continuar", { end(false) }) {
             runCatching { startActivityForResult(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", packageName, null)), 3) }.onFailure { byInstaller() } }
@@ -153,8 +189,8 @@ class Copia : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(r: Int, code: Int, i: Intent?) {
         when (r) {
-            1 -> if (here()) end(true) else ask("A cópia ainda não foi feita", "Se você não cancelou, este celular recusou o primeiro jeito. Dá para tentar de outro.", "Tentar de outro jeito", { end(false) }) { byParts() }
-            2 -> end(!here())
+            1 -> if (here()) made() else ask("A cópia ainda não foi feita", "Se você não cancelou, este celular recusou o primeiro jeito. Dá para tentar de outro.", "Tentar de outro jeito", { end(false) }) { byParts() }
+            2 -> if (here()) end(false) else gone()
             3 -> if (packageManager.canRequestPackageInstalls()) byInstaller() else end(false)
         }
     }
@@ -168,7 +204,7 @@ class Copia : Activity() {
         val r = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) {
             when (val s = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)?.let { runCatching { startActivity(it) } }
-                PackageInstaller.STATUS_SUCCESS -> end(true)
+                PackageInstaller.STATUS_SUCCESS -> made()
                 PackageInstaller.STATUS_FAILURE_ABORTED -> end(false)
                 else -> { android.util.Log.w("Orbita", "cópia recusada: $s ${i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}"); refused() }
             } } }
@@ -188,7 +224,8 @@ class Copia : Activity() {
     @Suppress("DEPRECATION")
     private fun remove() {
         val system = runCatching { packageManager.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_SYSTEM != 0 }.getOrDefault(false)
-        if (system) { runCatching { dpm.setApplicationHidden(me, pkg, true) }; return end(!here()) }
+        // App que veio com o celular não sai do espaço: apaga tudo o que há nele e tira da lista.
+        if (system) { runCatching { dpm.clearApplicationUserData(me, pkg, mainExecutor) { _, ok -> if (ok) gone() else end(false) } }.onFailure { end(false) }; return }
         runCatching { startActivityForResult(Intent(Intent.ACTION_UNINSTALL_PACKAGE, Uri.fromParts("package", pkg, null)).putExtra(Intent.EXTRA_RETURN_RESULT, true), 2) }.onFailure { end(false) }
     }
 }

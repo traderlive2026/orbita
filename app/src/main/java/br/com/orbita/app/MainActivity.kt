@@ -96,7 +96,7 @@ class MainActivity : Activity() {
     private var seq = 0
     /** Perguntas e menus abertos: ao trancar a pasta oculta, nenhum pode sobrar na tela. */
     private val asking = ArrayList<() -> Unit>()
-    private fun <T : android.app.Dialog> T.mine(): T { asking.add { dismiss() }; return this }
+    private fun <T : android.app.Dialog> T.mine(): T { asking.add { dismiss() }; if (screen.secret) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE); return this }
     private var width = 0
 
     val vault by lazy { Vault(File(filesDir, "cofre"), File(filesDir, "cofre.idx")) }
@@ -286,9 +286,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         // O Android pode ter fechado esta tela enquanto criava o espaço das cópias: volta para onde a pessoa estava.
-        if (prefs.getBoolean("criando", false)) { if (Copias.state(this) == Copias.Estado.PRONTO) openCopies()
+        if (prefs.contains("criando_em")) { // Vale por pouco tempo: um lembrete esquecido não pode abrir a tela sem a senha.
+            if (System.currentTimeMillis() - prefs.getLong("criando_em", 0) in 0..180_000 && Copias.state(this) == Copias.Estado.PRONTO) { unlocked = true; showCopies() }
             // Ele costuma refazer a tela mais de uma vez: o lembrete só some quando tudo sossega.
-            main.postDelayed({ prefs.edit().remove("criando").apply() }, 8000) }
+            main.postDelayed({ prefs.edit().remove("criando_em").remove("criando").apply() }, 8000) }
         if (stack.isNotEmpty()) render()
         // Abrir ao conectar já vem ligado; a permissão que falta é pedida uma única vez.
         if (!isTv() && access() && Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(this) && !prefs.getBoolean("pediu_abrir", false) &&
@@ -302,10 +303,11 @@ class MainActivity : Activity() {
     override fun onStop() {
         super.onStop()
         unregisterReceiver(volumes)
-        if (!isChangingConfigurations) lock()
+        if (!isChangingConfigurations) { leftAt = android.os.SystemClock.elapsedRealtime(); lock() }
         Area.hidden(this)
     }
     private fun lock() {
+        if (away) return   // foi o próprio Órbita que chamou o instalador do Android: volta já
         unlocked = false
         if (Viewer.secret) Viewer.close()
         if (stack.any { it.secret }) {
@@ -316,11 +318,15 @@ class MainActivity : Activity() {
     }
 
     // ---------- cofre ----------
-    fun openSecret() {
+    fun openSecret() = behind { go(secretHome()) }
+    private var goal: () -> Unit = {}
+    /** O que fica atrás da senha: a pasta oculta e os apps duplicados. */
+    private fun behind(then: () -> Unit) {
         if (isFinishing || screen.secret || busy) return
-        if (unlocked) return go(secretHome())
+        goal = then
+        if (unlocked) return then()
         val hash = prefs.getString("senha", null)
-        if (hash == null) return newPassword { unlocked = true; go(secretHome()) }
+        if (hash == null) return newPassword { unlocked = true; then() }
         val finger = prefs.getBoolean("digital", true) && Build.VERSION.SDK_INT >= 28 && packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
         if (finger) askFinger() else askPassword()
     }
@@ -329,7 +335,7 @@ class MainActivity : Activity() {
         BiometricPrompt.Builder(this).setTitle("Órbita").setDescription("Toque no leitor de digital")
             .setNegativeButton("Usar senha", mainExecutor) { _, _ -> askPassword() }.build()
             .authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(r: BiometricPrompt.AuthenticationResult) { unlocked = true; go(secretHome()) }
+                override fun onAuthenticationSucceeded(r: BiometricPrompt.AuthenticationResult) { unlocked = true; goal() }
                 override fun onAuthenticationError(code: Int, m: CharSequence) {
                     if (code != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED && code != BiometricPrompt.BIOMETRIC_ERROR_CANCELED) askPassword()
                 }
@@ -344,7 +350,7 @@ class MainActivity : Activity() {
     private fun askPassword() {
         val f = field("Senha")
         dialog("Digite a senha", column(f), "Abrir") {
-            if (Core.same(Core.hash(f.text.toString(), prefs.getString("sal", "")!!), prefs.getString("senha", "")!!)) { unlocked = true; go(secretHome()) }
+            if (Core.same(Core.hash(f.text.toString(), prefs.getString("sal", "")!!), prefs.getString("senha", "")!!)) { unlocked = true; goal() }
             else toast("Senha errada")
         }
     }
@@ -457,8 +463,7 @@ class MainActivity : Activity() {
             "home" -> home()
             "vault" -> vaultTiles(s, my)
             "apps" -> apps(my)
-            "copies" -> copies(my)
-            "copy" -> copyable(my)
+            "copies", "copy" -> copies(my, s.kindOf == "copy")
             "analysis" -> analysis(my)
             "clean" -> clean()
             else -> {
@@ -609,6 +614,8 @@ class MainActivity : Activity() {
     }
     override fun onStart() {
         super.onStart(); Area.shown()
+        // Largou o instalador aberto e só voltou depois: pede a senha de novo.
+        if (away && android.os.SystemClock.elapsedRealtime() - leftAt > 120_000) { away = false; lock() }
         val f = android.content.IntentFilter().apply {
             addAction(Intent.ACTION_MEDIA_MOUNTED); addAction(Intent.ACTION_MEDIA_UNMOUNTED); addAction(Intent.ACTION_MEDIA_EJECT)
             addAction(Intent.ACTION_MEDIA_REMOVED); addAction(Intent.ACTION_MEDIA_BAD_REMOVAL); addDataScheme("file") }
@@ -769,7 +776,7 @@ class MainActivity : Activity() {
 
     private fun headline() {
         title.text = if (selected.isEmpty()) screen.title else "${selected.size} marcado" + if (selected.size > 1) "s" else ""
-        title.textSize = if (selected.isEmpty()) 20f else 16f
+        title.textSize = if (selected.isEmpty()) 20f else if (selected.size > 9 && resources.configuration.screenWidthDp < 480) 12f else 16f
     }
 
     private fun toggle(f: File) {
@@ -777,6 +784,13 @@ class MainActivity : Activity() {
         headline()
         (grid?.adapter as? BaseAdapter)?.notifyDataSetChanged()
         bar(screen)
+    }
+
+    /** O botão do topo: marca a lista inteira ou desmarca, sem sair do lugar em que a lista estava. */
+    private fun markAll(on: Boolean) {
+        if (on) selected.addAll(files) else selected.clear()
+        headline(); (grid?.adapter as? BaseAdapter)?.notifyDataSetChanged(); bar(screen)
+        (if (on) opts.getChildAt(0) else dots)?.requestFocus()
     }
 
     private fun open(f: File) {
@@ -808,14 +822,17 @@ class MainActivity : Activity() {
         actions.removeAllViews()
         val picking = selected.isNotEmpty() && s.kindOf != "pick"
         opts.removeAllViews(); opts.visibility = if (picking) View.VISIBLE else View.GONE
-        fun key(t: String, icon: Int, color: Int = TEXT, run: (List<File>) -> Unit) = opts.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0, 12); contentDescription = t
+        val narrow = resources.configuration.screenWidthDp < 480
+        fun key(t: String, icon: Int, color: Int = TEXT, says: String = t, run: (List<File>) -> Unit) = opts.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; isFocusable = true; isClickable = true; background = focusable(0, 12); contentDescription = says
             addView(ImageView(this@MainActivity).apply { setImageResource(icon); setColorFilter(color) }, LinearLayout.LayoutParams(dp(24), dp(24)))
             addView(label(t, 10f, color).apply { maxLines = 1; gravity = Gravity.CENTER })
             // Quem copia, move ou apaga recebe arquivos comuns, que consultam o disco na hora.
             setOnClickListener { run(selected.map { File(it.path) }) }
-        }, LinearLayout.LayoutParams(dp(if (t.length > 8) 74 else 54), dp(54)))
+        }, LinearLayout.LayoutParams(dp((if (t.length > 12) 84 else if (t.length > 8) 74 else 54) - if (narrow) 8 else 0), dp(54)))
         if (picking) {
+            val all = selected.size >= files.size; val says = if (all) "Desmarcar tudo" else "Selecionar tudo"
+            key(if (!narrow) says else if (all) "Nenhum" else "Tudo", R.drawable.o_check, GOLD, says) { markAll(!all) }
             key("Apagar", R.drawable.o_delete, 0xFFE57373.toInt()) { delete(it) }
             if (s.kindOf == "trash") key("Restaurar", R.drawable.o_back) { untrash(it) }
             else { key("Copiar", R.drawable.o_copy) { take(it, false) }; if (s.secret) key("Mostrar", R.drawable.o_open) { restore(it) } else key("Compartilhar", R.drawable.o_share) { send(it) } }
@@ -1125,7 +1142,7 @@ class MainActivity : Activity() {
                 toast(if (on) "Mostrando os arquivos ocultos" else "Arquivos ocultos escondidos"); true
             }
         }
-        if (s.kindOf == "copies" && Copias.state(this) == Copias.Estado.PRONTO) add("Apagar todas as cópias") { Copias.order(this, "zerar", COPIES) }
+        if (s.kindOf == "copies" && Copias.state(this) == Copias.Estado.PRONTO) add("Apagar todas as cópias") { send("zerar") }
         if (s.dir != null && s.kindOf == "files") add("Nova pasta") { ask("Nova pasta", "Nova pasta") { n -> if (!File(s.dir, n).mkdir()) toast("Não deu para criar"); forgetAll(); render() } }
         if (files && s.kindOf != "analysis") add("Selecionar tudo") { selected.addAll(this.files); render() }
         if (s.kindOf == "vault") add("Buscar no WhatsApp") { picker("Escolha no WhatsApp") { Data.whatsapp() } }
@@ -1133,7 +1150,7 @@ class MainActivity : Activity() {
         if (s.secret) {
             add("Trocar senha") { newPassword { toast("Senha trocada") } }
             add(if (prefs.getBoolean("digital", true)) "Não usar digital" else "Usar digital") { prefs.edit().putBoolean("digital", !prefs.getBoolean("digital", true)).apply() }
-            add("Fechar pasta oculta") { Area.dropSecret(this); lock() }
+            add(if (s.kindOf == "copies" || s.kindOf == "copy") "Fechar e trancar" else "Fechar pasta oculta") { Area.dropSecret(this); lock() }
         } else {
             if (s.kindOf != "clean" && s.kindOf != "trash") add("Limpar o celular") { goClean() }
             if (s.kindOf != "trash") add("Lixeira") { goTrash() }
@@ -1193,30 +1210,19 @@ class MainActivity : Activity() {
 
     // ---------- apps duplicados ----------
     fun openCopies() {
-        if (isFinishing || screen.secret || busy || selected.isNotEmpty() || screen.kindOf in listOf("copies", "copy")) return
-        go(Screen("Apps duplicados", kindOf = "copies"))
+        if (isFinishing || screen.secret || busy || selected.isNotEmpty()) return
+        // Celular que não aceita não tem o que esconder: explica direto.
+        if (Copias.state(this) == Copias.Estado.NAO_DA) return showCopies()
+        behind { showCopies() }
+    }
+    private fun showCopies() { if (screen.kindOf == "copies") return; wanted = ""; toTop = true; go(Screen("Apps duplicados", true, kindOf = "copies")) }
+    private var away = false; private var leftAt = 0L
+    private fun send(what: String, app: android.content.pm.ApplicationInfo? = null, pkg: String? = app?.packageName, notify: Boolean = false) {
+        away = what != "abrir"
+        if (!Copias.order(this, what, COPIES, app, pkg, notify)) { away = false; toast("O espaço das cópias não respondeu") }
     }
 
-    private class Icone(val name: String, val icon: android.graphics.drawable.Drawable?, val hold: (() -> Unit)? = null, val open: () -> Unit)
-    private fun icons(l: List<Icone>, top: String) {
-        val g = GridView(this).apply { numColumns = columns(110); setPadding(dp(8), dp(8), dp(8), dp(8)); verticalSpacing = dp(10); selector = focusable() }
-        g.adapter = object : BaseAdapter() {
-            override fun getCount() = l.size
-            override fun getItem(i: Int) = l[i]
-            override fun getItemId(i: Int) = i.toLong()
-            override fun getView(i: Int, old: View?, p: ViewGroup) = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(4), dp(8), dp(4), dp(8))
-                addView(if (l[i].icon != null) ImageView(this@MainActivity).apply { setImageDrawable(l[i].icon) } else label("+", 32f, GOLD).apply { gravity = Gravity.CENTER; background = focusable(0xFF1B1B1B.toInt(), 14) }, LinearLayout.LayoutParams(dp(54), dp(54)))
-                addView(label(l[i].name, 12f, if (l[i].icon == null) GOLD else TEXT).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(4), 0, 0) })
-            }
-        }
-        g.setOnItemClickListener { _, _, i, _ -> l[i].open() }
-        g.setOnItemLongClickListener { _, _, i, _ -> l[i].hold?.invoke(); l[i].hold != null }
-        body.removeAllViews(); body.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL
-            addView(label(top, 13f, SOFT).apply { setPadding(dp(18), dp(12), dp(18), dp(4)) }); addView(g, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)) }); g.requestFocus()
-    }
-
-    private fun copies(my: Int) {
+    private fun copies(my: Int, pick: Boolean) {
         body.removeAllViews()
         fun page(t: String, button: String? = null, run: () -> Unit = {}) = body.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(8), 0, dp(8), dp(24)); addView(note(t))
@@ -1225,40 +1231,59 @@ class MainActivity : Activity() {
         when (Copias.state(this)) {
             Copias.Estado.NAO_DA -> page("Este celular não deixa duplicar apps.\n\nIsso acontece quando já existe um perfil de trabalho (o da empresa, por exemplo) ou quando o fabricante desligou esse recurso.")
             Copias.Estado.PAUSADO -> page("As cópias estão pausadas.\n\nNa lista de apps do celular, abra a aba \"Trabalho\" e ligue os apps de trabalho.", "Já liguei") { render() }
-            Copias.Estado.CRIAR -> page("Use o mesmo app com duas contas.\n\nO Android vai criar um espaço separado para as cópias e chamar de \"perfil de trabalho\". É só confirmar nas telas dele. Nada do que você já tem muda.\n\nSe ele falar em \"administrador\", é o próprio Órbita: ninguém de fora vê nada.", "Criar o espaço") {
-                prefs.edit().putBoolean("criando", true).apply(); if (!Copias.create(this, CREATE)) toast("Este celular não deixou criar o espaço") }
+            Copias.Estado.CRIAR -> { Copias.forget(this); appsKnown = null; page("Use o mesmo app com duas contas.\n\nO Android vai criar um espaço separado para as cópias e chamar de \"perfil de trabalho\". É só confirmar nas telas dele. Nada do que você já tem muda.\n\nSe ele falar em \"administrador\", é o próprio Órbita: ninguém de fora vê nada.", "Criar o espaço") { away = true
+                prefs.edit().putLong("criando_em", System.currentTimeMillis()).apply(); if (!Copias.create(this, CREATE)) { away = false; toast("Este celular não deixou criar o espaço") } } }
             Copias.Estado.PRONTO -> {
-                if (Copias.profile(this) == null) { if (!askedWho) { askedWho = true; Copias.order(this, "quem", COPIES) }; return page("Procurando as cópias…", "Tentar de novo") { askedWho = false; render() } }
+                if (Copias.profile(this) == null || !Copias.known(this)) { if (!askedWho) { askedWho = true; send("quem") }; return page("Procurando as cópias…", "Tentar de novo") { askedWho = false; render() } }
+                val v = TelaCopias(this, columns(110), if (pick) wanted else "", appIcons, small, if (pick) null else { { wanted = ""; toTop = true; go(Screen("Escolha o app", true, kindOf = "copy")) } }) { wanted = it }
+                fun part(l: List<Item>) = l.filter { (it.group != TelaCopias.MINE) == pick }
+                // O que já se sabe aparece na hora; a leitura nova roda atrás e só mexe se algo mudou.
+                appsKnown?.let { v.show(part(it)); if (pick && !toTop) v.list.setSelectionFromTop(copiesAt, copiesTop) }; if (pick) toTop = false
+                v.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener { override fun onViewAttachedToWindow(x: View) {}
+                    override fun onViewDetachedFromWindow(x: View) { if (pick) copiesAt = v.list.firstVisiblePosition; copiesTop = v.list.getChildAt(0)?.top ?: 0 } })
+                body.addView(v)
                 small.execute {
-                    val l = Copias.list(this).map { a -> Icone(a.label.toString(), a.getBadgedIcon(0), { AlertDialog.Builder(this).setTitle(a.label).setItems(arrayOf("Abrir", "Apagar a cópia")) { _, w -> if (w == 0) openCopy(a) else eraseCopy(a) }.show().mine() }) { openCopy(a) } }
-                    main.post { if (my == seq) icons(listOf(Icone("Duplicar", null) { go(Screen("Escolha o app", kindOf = "copy")) }) + l, if (l.isEmpty()) "Toque em Duplicar e escolha um app." else "Toque para abrir. Segure para apagar a cópia.") }
+                    val have = Copias.list(this); val taken = have.map { it.pkg }.toSet() + packageName
+                    val mine = have.map { a -> Item(a.name, a.pkg, TelaCopias.MINE, { Copias.icon(this, a.pkg) }, { send("abrir", pkg = a.pkg) }, a.notify) { copyMenu(a) } }
+                    val rest = launchable().filter { it.activityInfo.packageName !in taken }.map { q -> val app = q.activityInfo.applicationInfo; val n = q.loadLabel(packageManager).toString()
+                        Item(n, app.packageName, TelaCopias.group(app), { q.loadIcon(packageManager) }) { send("instalar", app) } }.sortedBy { it.plain }
+                    main.post { appsKnown = mine + rest; if (my == seq) v.show(part(mine + rest)) }
                 }
             }
         }
     }
-    private fun openCopy(a: android.content.pm.LauncherActivityInfo) { if (!Copias.open(this, a)) toast("Não deu para abrir a cópia") }
-    private fun eraseCopy(a: android.content.pm.LauncherActivityInfo) = confirm("Apagar a cópia de ${a.label}?", "A conta e tudo o que está dentro da cópia serão apagados e não voltam. O app original continua como está.", "Apagar") { Copias.order(this, "apagar", COPIES, pkg = a.applicationInfo.packageName) }
-
-    private fun copyable(my: Int) {
-        body.removeAllViews(); body.addView(note("Carregando…"))
-        small.execute {
-            val have = Copias.list(this).map { it.applicationInfo.packageName }.toSet() + packageName
-            val l = launchable().filter { it.activityInfo.packageName !in have }.map { r -> Icone(r.loadLabel(packageManager).toString(), r.loadIcon(packageManager)) { if (!Copias.order(this, "instalar", COPY, r.activityInfo.applicationInfo)) toast("O espaço das cópias não respondeu") } }.sortedBy { it.name.lowercase() }
-            main.post { if (my == seq) icons(l, "Toque no app que você quer ter em dobro.") }
-        }
+    /** As opções de uma cópia. Nasce sem avisar; quem liga o aviso fica sabendo do preço. */
+    private fun copyMenu(a: Copias.Uma) {
+        val how = label("", 13f, SOFT).apply { setPadding(0, dp(4), 0, dp(4)) }
+        fun tell(on: Boolean) { how.text = if (on) "Avisa quando chega algo." else "Não avisa nada, mesmo quando chega mensagem." }
+        val sw = android.widget.Switch(this).apply { text = "Notificar"; textSize = 17f; setTextColor(TEXT); isChecked = a.notify; minHeight = dp(52); setOnCheckedChangeListener { _, on -> tell(on); send("avisar", pkg = a.pkg, notify = on) } }
+        tell(a.notify)
+        AlertDialog.Builder(this).setTitle(a.name).setView(column(sw, how)).setPositiveButton("Abrir") { _, _ -> send("abrir", pkg = a.pkg) }.setNegativeButton("Fechar", null)
+            .setNeutralButton("Apagar cópia") { _, _ -> confirm("Apagar a cópia de ${a.name}?", "A conta e tudo o que está dentro da cópia serão apagados e não voltam. O app original continua como está.", "Apagar") { send("apagar", pkg = a.pkg) } }.show().mine()
     }
+
+    /** Acabou de duplicar: o passo seguinte quase sempre é abrir. */
+    private fun offerCopy(pkg: String) {
+        val a = Copias.list(this).firstOrNull { it.pkg == pkg } ?: return toast("Cópia pronta")
+        AlertDialog.Builder(this).setTitle("Cópia de ${a.name} pronta").setMessage("Ela não avisa nada. Para ligar os avisos, toque nela na lista. Quer abrir agora?").setPositiveButton("Abrir") { _, _ -> send("abrir", pkg = pkg) }.setNegativeButton("Depois", null).show().mine()
+    }
+    private var wanted = ""; private var copiesAt = 0; private var copiesTop = 0; private var toTop = false
+    private var appsKnown: List<Item>? = null
+    private val appIcons = java.util.concurrent.ConcurrentHashMap<String, android.graphics.drawable.Drawable>()
     private var askedWho = false
 
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun onActivityResult(r: Int, code: Int, i: Intent?) {
         super.onActivityResult(r, code, i)
-        if (r != CREATE && r != COPIES && r != COPY) return
+        if (r != CREATE && r != COPIES) return
+        away = false; var made: String? = null
         runCatching { i?.setExtrasClassLoader(classLoader); i?.getParcelableExtra<android.os.UserHandle>("quem")?.let { Copias.remember(this, it) }
-            if (code == RESULT_OK) i?.getStringExtra("pacote")?.takeIf { it.isNotEmpty() }?.let { p -> when (i.getStringExtra("o que")) { "instalar" -> Copias.ask(this, p, true); "apagar" -> Copias.ask(this, p, false) } } }
-        if (r == COPY && code == RESULT_OK && screen.kindOf == "copy") { stack.removeAt(stack.size - 1); toast("Cópia pronta") }
+            i?.let { Copias.learn(this, it) }
+            if (code == RESULT_OK && i?.getStringExtra("o que") == "instalar") { made = i.getStringExtra("pacote"); wanted = ""; toTop = true } }
         if (r == CREATE && code != RESULT_OK && Copias.state(this) != Copias.Estado.PRONTO) toast("O espaço não foi criado")
-        render()
+        if (made != null && screen.kindOf == "copy") stack.removeAt(stack.size - 1)   // volta para a tela das cópias
+        render(); if (screen.kindOf == "copies") made?.let { offerCopy(it) }
     }
 
     // ---------- análise ----------
@@ -1397,7 +1422,7 @@ class MainActivity : Activity() {
     fun toast(m: String) { Toast.makeText(this, m, Toast.LENGTH_LONG).show() }
 
     companion object {
-        private const val CREATE = 31; private const val COPIES = 32; private const val COPY = 33
+        private const val CREATE = 31; private const val COPIES = 32
         const val COMETA = "br.com.cometa.app"
         const val USB_ATTACHED = "android.hardware.usb.action.USB_DEVICE_ATTACHED"
     }

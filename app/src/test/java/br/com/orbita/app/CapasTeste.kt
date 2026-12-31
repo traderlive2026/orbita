@@ -38,4 +38,11 @@ class CapasTeste {
         c.getSharedPreferences("orbita", 0).edit().putBoolean("capas", false).commit()
         assertNull(Capas.find(c, f, i, false, 100)); assertFalse(File(c.cacheDir, "capas").exists())
     }
+    @Test fun buscaDeAppsSemAcentoEPeloComeco() {
+        fun i(n: String, g: Int = TelaCopias.OTHER) = Item(n, n, g, { null }) {}
+        val l = listOf(i("Amazon Shopping"), i("Bússola"), i("Meu Banco"), i("Shopee"), i("WhatsApp", TelaCopias.COMMON))
+        assertEquals(listOf("Bússola"), TelaCopias.search(l, " BUSS").map { it.name }); assertEquals(listOf("Shopee", "Amazon Shopping"), TelaCopias.search(l, "shop").map { it.name })
+        assertEquals(l, TelaCopias.search(l, "  ")); assertTrue(TelaCopias.search(l, "xyz").isEmpty())
+        assertEquals(TelaCopias.COMMON, TelaCopias.group(android.content.pm.ApplicationInfo().apply { packageName = "com.whatsapp"; flags = 1 })); assertEquals(TelaCopias.PHONE, TelaCopias.group(android.content.pm.ApplicationInfo().apply { packageName = "x"; flags = 1 }))
+    }
 }

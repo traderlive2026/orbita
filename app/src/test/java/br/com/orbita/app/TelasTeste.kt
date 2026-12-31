@@ -184,13 +184,25 @@ class TelasTeste {
         assertNull("segurar não abre mais o quadro", ShadowDialog.getLatestDialog())
         assertEquals(1, field<Set<File>>(a, "selected").size)
         call(a, "held", File(a.cacheDir, "outra.pdf")); assertEquals(2, field<Set<File>>(a, "selected").size)
-        val o = field<android.view.View>(a, "opts"); assertEquals(android.view.View.VISIBLE, o.visibility); assertEquals(listOf("Apagar", "Copiar", "Compartilhar"), words(o))
+        val o = field<android.view.View>(a, "opts"); assertEquals(android.view.View.VISIBLE, o.visibility); assertEquals(listOf("Nenhum", "Apagar", "Copiar", "Compartilhar"), words(o))
         assertEquals("2 marcados", field<android.widget.TextView>(a, "title").text.toString())
         field<android.view.View>(a, "dots").performClick()
         val l = words(ShadowDialog.getLatestDialog().window!!.decorView)
         assertEquals("2 itens", l[0]); assertEquals(listOf("Apagar", "Copiar", "Compartilhar", "Mover", "Selecionar tudo", "Desmarcar tudo"), l.subList(2, 8))
         assertEquals("a barra de baixo voltou", android.view.View.GONE, field<android.view.View>(a, "actions").visibility)
         @Suppress("DEPRECATION") a.onBackPressed(); assertEquals(android.view.View.GONE, o.visibility)
+    }
+
+    @Test fun botaoDoTopoMarcaEDesmarcaTudo() {
+        val a = main().get(); val l = (1..5).map { File(a.cacheDir, "f$it.jpg").apply { writeText("x") } }
+        MainActivity::class.java.getDeclaredField("files").apply { isAccessible = true }.set(a, l)
+        call(a, "held", l[2]); val o = field<android.view.ViewGroup>(a, "opts")
+        assertEquals("Tudo", words(o)[0]); assertEquals("Selecionar tudo", o.getChildAt(0).contentDescription)
+        o.getChildAt(0).performClick()
+        assertEquals(l.toSet(), field<Set<File>>(a, "selected").toSet()); assertEquals("5 marcados", field<android.widget.TextView>(a, "title").text.toString())
+        assertEquals("Desmarcar tudo", o.getChildAt(0).contentDescription)
+        o.getChildAt(0).performClick()
+        assertEquals(0, field<Set<File>>(a, "selected").size); assertEquals(android.view.View.GONE, o.visibility)
     }
 
     private fun yes() = (ShadowDialog.getLatestDialog() as android.app.AlertDialog).getButton(-1).performClick()
@@ -217,7 +229,7 @@ class TelasTeste {
         until("apagar") { !x.exists() && !sub.exists() && !field<Boolean>(a, "busy") && a.screen.items?.isEmpty() == true }
         call(a, "goTrash"); until("lixeira") { a.screen.items?.size == 2 }
         assertEquals("Esvaziar lixeira", menuOf(a).names()[0]); assertEquals(30, Lixeira.daysLeft(a.screen.items!![0]))
-        call(a, "held", a.screen.items!![0]); assertEquals(listOf("Apagar", "Restaurar"), words(field(a, "opts"))); call(a, "toggle", a.screen.items!![0])
+        call(a, "held", a.screen.items!![0]); assertEquals(listOf("Tudo", "Apagar", "Restaurar"), words(field(a, "opts"))); call(a, "toggle", a.screen.items!![0])
         call(a, "untrash", a.screen.items!!.map { File(it.path) }); until("restaurar") { x.exists() && File(sub, "dentro.txt").exists() && !field<Boolean>(a, "busy") }
         assertEquals("um", x.readText()); assertEquals(0, Lixeira.count(listOf(r)))
         call(a, "delete", listOf(x)); yes(); until("apagar 2") { !x.exists() && !field<Boolean>(a, "busy") && a.screen.items?.size == 1 }
