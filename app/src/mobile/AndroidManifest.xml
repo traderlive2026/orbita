@@ -3,7 +3,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <permission android:name="br.com.orbita.app.COPIAR" android:protectionLevel="signature" />
     <uses-permission android:name="br.com.orbita.app.COPIAR" />
+    <!-- Esconder as cópias: o Android só concede a primeira pelo computador. -->
+    <uses-permission android:name="android.permission.MODIFY_QUIET_MODE" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <queries><intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /></intent></queries>
     <application>
+        <service android:name=".Guarda" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Esconde os apps duplicados quando a pessoa sai deles" />
+        </service>
         <receiver android:name=".Dono" android:exported="true" android:permission="android.permission.BIND_DEVICE_ADMIN">
             <meta-data android:name="android.app.device_admin" android:resource="@xml/dono" />
             <intent-filter>

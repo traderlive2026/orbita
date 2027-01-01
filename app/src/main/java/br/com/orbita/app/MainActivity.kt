@@ -303,7 +303,9 @@ class MainActivity : Activity() {
     override fun onStop() {
         super.onStop()
         unregisterReceiver(volumes)
-        if (!isChangingConfigurations) { leftAt = android.os.SystemClock.elapsedRealtime(); lock() }
+        if (!isChangingConfigurations) { leftAt = android.os.SystemClock.elapsedRealtime(); lock()
+            // Saiu do Órbita sem ir para uma cópia: os ícones delas somem do celular.
+            if (!away && !Guarda.opening() && Copias.hides(this)) Copias.pause(this, true) }
         Area.hidden(this)
     }
     private fun lock() {
@@ -1218,7 +1220,7 @@ class MainActivity : Activity() {
     private fun showCopies() { if (screen.kindOf == "copies") return; wanted = ""; toTop = true; go(Screen("Apps duplicados", true, kindOf = "copies")) }
     private var away = false; private var leftAt = 0L
     private fun send(what: String, app: android.content.pm.ApplicationInfo? = null, pkg: String? = app?.packageName, notify: Boolean = false) {
-        away = what != "abrir"
+        away = what != "abrir"; Guarda.watch(this, !away)
         if (!Copias.order(this, what, COPIES, app, pkg, notify)) { away = false; toast("O espaço das cópias não respondeu") }
     }
 
@@ -1230,12 +1232,14 @@ class MainActivity : Activity() {
         })
         when (Copias.state(this)) {
             Copias.Estado.NAO_DA -> page("Este celular não deixa duplicar apps.\n\nIsso acontece quando já existe um perfil de trabalho (o da empresa, por exemplo) ou quando o fabricante desligou esse recurso.")
-            Copias.Estado.PAUSADO -> page("As cópias estão pausadas.\n\nNa lista de apps do celular, abra a aba \"Trabalho\" e ligue os apps de trabalho.", "Já liguei") { render() }
+            Copias.Estado.PAUSADO -> if (Copias.mayHide(this)) { if (wakes == 0) wake(); page(if (wakes < 0) "As cópias continuam escondidas." else "Abrindo as cópias…", if (wakes < 0) "Abrir as cópias" else null) { wakes = 0; render() } }
+            else page("As cópias estão pausadas.\n\nNa lista de apps do celular, abra a aba \"Trabalho\" e ligue os apps de trabalho.", "Já liguei") { render() }
             Copias.Estado.CRIAR -> { Copias.forget(this); appsKnown = null; page("Use o mesmo app com duas contas.\n\nO Android vai criar um espaço separado para as cópias e chamar de \"perfil de trabalho\". É só confirmar nas telas dele. Nada do que você já tem muda.\n\nSe ele falar em \"administrador\", é o próprio Órbita: ninguém de fora vê nada.", "Criar o espaço") { away = true
                 prefs.edit().putLong("criando_em", System.currentTimeMillis()).apply(); if (!Copias.create(this, CREATE)) { away = false; toast("Este celular não deixou criar o espaço") } } }
             Copias.Estado.PRONTO -> {
+                wakes = 0
                 if (Copias.profile(this) == null || !Copias.known(this)) { if (!askedWho) { askedWho = true; send("quem") }; return page("Procurando as cópias…", "Tentar de novo") { askedWho = false; render() } }
-                val v = TelaCopias(this, columns(110), if (pick) wanted else "", appIcons, small, if (pick) null else { { wanted = ""; toTop = true; go(Screen("Escolha o app", true, kindOf = "copy")) } }) { wanted = it }
+                val v = TelaCopias(this, columns(110), if (pick) wanted else "", appIcons, small, if (pick) null else { { wanted = ""; toTop = true; go(Screen("Escolha o app", true, kindOf = "copy")) } }, if (pick) null else hider()) { wanted = it }
                 fun part(l: List<Item>) = l.filter { (it.group != TelaCopias.MINE) == pick }
                 // O que já se sabe aparece na hora; a leitura nova roda atrás e só mexe se algo mudou.
                 appsKnown?.let { v.show(part(it)); if (pick && !toTop) v.list.setSelectionFromTop(copiesAt, copiesTop) }; if (pick) toTop = false
@@ -1252,10 +1256,35 @@ class MainActivity : Activity() {
             }
         }
     }
+    /** 0: nada pedido; maior: esperando as cópias ligarem; negativo: não ligaram, a pessoa tenta de novo. */
+    private var wakes = 0
+    private fun wake() {
+        wakes = 1
+        fun look() {
+            if (wakes <= 0 || isDestroyed) return
+            if (Copias.state(this) == Copias.Estado.PRONTO) { wakes = 0; away = false; return render() }
+            if (screen.kindOf != "copies") { wakes = 0; return }
+            if (wakes++ > 120) { wakes = -1; away = false; return render() }
+            main.postDelayed({ look() }, 250)
+        }
+        // Falso: o Android abriu a tela da senha do celular, e a pessoa volta já.
+        Copias.pause(this, false) { ok -> if (!ok && screen.kindOf == "copies") away = true; look() }
+    }
+    /** A chave de esconder os ícones. */
+    private fun hider() = android.widget.Switch(this).apply {
+        text = "Esconder os ícones do celular"; textSize = 15f; setTextColor(TEXT); minHeight = dp(48); isChecked = Copias.hides(this@MainActivity)
+        setOnCheckedChangeListener { b, on ->
+            if (!Copias.mayHide(this@MainActivity)) { if (on) { b.isChecked = false
+                AlertDialog.Builder(this@MainActivity).setTitle("Falta uma autorização").setMessage("O Android só deixa esconder os ícones depois de uma autorização dada pelo computador, uma vez só.\n\nLigue o celular no computador pelo cabo e abra lá o \"Autorizar Órbita\".\n\nSem ela, dá para fazer à mão: na lista de apps do celular, aba \"Trabalho\", toque em pausar.").setPositiveButton("Entendi", null).show().mine() } }
+            else { prefs.edit().putBoolean("esconder", on).apply()
+                toast(if (on) "Ao sair, os ícones somem. Escondidas, as cópias não recebem mensagens" else "Os ícones vão continuar aparecendo na aba Trabalho") }
+        }
+    }
+
     /** As opções de uma cópia. Nasce sem avisar; quem liga o aviso fica sabendo do preço. */
     private fun copyMenu(a: Copias.Uma) {
         val how = label("", 13f, SOFT).apply { setPadding(0, dp(4), 0, dp(4)) }
-        fun tell(on: Boolean) { how.text = if (on) "Avisa quando chega algo." else "Não avisa nada, mesmo quando chega mensagem." }
+        fun tell(on: Boolean) { how.text = if (on) "Avisa quando chega algo." else "Não avisa nada, mesmo quando chega mensagem."; if (Copias.hides(this)) how.append("\nEscondida, só recebe mensagens quando você abre.") }
         val sw = android.widget.Switch(this).apply { text = "Notificar"; textSize = 17f; setTextColor(TEXT); isChecked = a.notify; minHeight = dp(52); setOnCheckedChangeListener { _, on -> tell(on); send("avisar", pkg = a.pkg, notify = on) } }
         tell(a.notify)
         AlertDialog.Builder(this).setTitle(a.name).setView(column(sw, how)).setPositiveButton("Abrir") { _, _ -> send("abrir", pkg = a.pkg) }.setNegativeButton("Fechar", null)

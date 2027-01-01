@@ -48,9 +48,25 @@ object Copias {
 
     fun state(c: Context): Estado = when {
         BuildConfig.TV -> Estado.NAO_DA
-        door(c) != null -> if (profile(c)?.let { runCatching { users(c).isQuietModeEnabled(it) || !users(c).isUserRunning(it) }.getOrDefault(false) } == true) Estado.PAUSADO else Estado.PRONTO
+        door(c) != null -> if (profile(c)?.let { runCatching { users(c).isQuietModeEnabled(it) || !users(c).isUserUnlocked(it) }.getOrDefault(false) } == true) Estado.PAUSADO else Estado.PRONTO
         runCatching { dpm(c).isProvisioningAllowed(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE) }.getOrDefault(false) -> Estado.CRIAR
         else -> Estado.NAO_DA
+    }
+
+    // ---- esconder: espaço pausado não mostra ícone nenhum ----
+    private const val QUIET = "android.permission.MODIFY_QUIET_MODE"
+    /** O Android só dá esta permissão pelo computador, uma vez. */
+    fun mayHide(c: Context) = !BuildConfig.TV && c.checkSelfPermission(QUIET) == PackageManager.PERMISSION_GRANTED
+    fun hides(c: Context) = mayHide(c) && c.getSharedPreferences("orbita", 0).getBoolean("esconder", true)
+    private val line = java.util.concurrent.Executors.newSingleThreadExecutor()
+    /** Pausa ou liga as cópias, uma ordem por vez. [then] recebe falso se o Android pediu a senha do celular ou recusou. */
+    fun pause(c: Context, on: Boolean, then: (Boolean) -> Unit = {}) {
+        val app = c.applicationContext
+        line.execute {
+            val ok = runCatching { val u = profile(app); u != null && (users(app).isQuietModeEnabled(u) == on || users(app).requestQuietModeEnabled(on, u)) }
+                .onFailure { android.util.Log.w("Orbita", "pausar cópias", it) }.getOrDefault(false)
+            android.os.Handler(android.os.Looper.getMainLooper()).post { then(ok) }
+        }
     }
 
     // ---- deste lado: o que o outro lado contou por último ----

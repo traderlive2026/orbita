@@ -26,7 +26,7 @@ class Item(val name: String, val pkg: String, val group: Int, val icon: () -> Dr
 fun plain(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").trim()
 
 /** Com [more], a tela das cópias: só elas e o botão de duplicar. Sem, a lista de apps para escolher, com a busca. */
-class TelaCopias(private val a: Activity, private val columns: Int, first: String, private val icons: MutableMap<String, Drawable>, private val work: java.util.concurrent.Executor, private val more: (() -> Unit)? = null, private val typed: (String) -> Unit) : LinearLayout(a) {
+class TelaCopias(private val a: Activity, private val columns: Int, first: String, private val icons: MutableMap<String, Drawable>, private val work: java.util.concurrent.Executor, private val more: (() -> Unit)? = null, hider: View? = null, private val typed: (String) -> Unit) : LinearLayout(a) {
     companion object {
         const val MINE = 0; const val COMMON = 1; const val OTHER = 2; const val PHONE = 3
         private val TITLES = listOf("Suas cópias", "Mais comuns de ter em dobro", "Outros apps", "Apps do celular")
@@ -72,6 +72,7 @@ class TelaCopias(private val a: Activity, private val columns: Int, first: Strin
             addView(Botao(a, Botao.Forma.BUSCAR, "Buscar app") { box.requestFocus(); keys().showSoftInput(box, 0) }.apply { tinta = SOFT; background = null }, LayoutParams(a.dp(44), a.dp(48)))
             addView(box, LayoutParams(0, a.dp(48), 1f)); addView(wipe, LayoutParams(a.dp(44), a.dp(44)))
         }, LayoutParams(MATCH_PARENT, a.dp(48)).apply { setMargins(a.dp(14), a.dp(12), a.dp(14), a.dp(2)) })
+        if (hider != null) addView(hider, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(a.dp(20), a.dp(6), a.dp(20), 0) })
         list.adapter = book; addView(list, LayoutParams(MATCH_PARENT, 0, 1f)); wipe.visibility = if (first.isEmpty()) INVISIBLE else VISIBLE
         list.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener { override fun onScroll(v: android.widget.AbsListView, x: Int, y: Int, z: Int) {}
             override fun onScrollStateChanged(v: android.widget.AbsListView, s: Int) { if (s == 1) hideKeys() } })
